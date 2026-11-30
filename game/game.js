@@ -287,6 +287,8 @@
 
     // Start Game
     function startGame() {
+        if (!window.__dbg) window.__dbg = {};
+
         gameState = 'PLAYING';
         score = 0;
         timeElapsed = 0;
@@ -560,6 +562,31 @@
         if (gameState !== 'PLAYING') return;
 
         timeElapsed++;
+        if (window.__dbg && !window.__dbg.ready) {
+            window.__dbg.ready = true;
+            window.__dbg.setDay = v => { dayTime = v; };
+            window.__dbg.give = () => { player.wood += 200; player.stone += 100; player.food += 20; };
+            window.__dbg.state = () => ({ dayTime, dayNumber, isNight, px: player.x, py: player.y, hp: player.hp, wood: player.wood, stone: player.stone, enemies: enemies.length, gs: gameState });
+            window.__dbg.teleport = (x, y) => { player.x = x; player.y = y; };
+            window.__dbg.wave = () => { if (typeof spawnWave === 'function') spawnWave(); };
+            window.__dbg.threats = () => {
+                window.__dbg.wave();
+                for (const e of enemies) { e.x = player.x + (Math.random() * 260 - 130) + (Math.random() < 0.5 ? 160 : -160); e.y = player.y + (Math.random() * 200 - 100) + (Math.random() < 0.5 ? 140 : -140); }
+            };
+            window.__dbg.buildBase = () => {
+                const G = GRID_SIZE;
+                const gx = Math.floor(player.x / G) * G, gy = Math.floor(player.y / G) * G;
+                for (const [ox, oy] of [[-2,-2],[-1,-2],[0,-2],[1,-2],[2,-2],[-2,-1],[2,-1],[-2,0],[2,0],[-2,1],[2,1],[-2,2],[-1,2],[1,2],[2,2]]) {
+                    walls.push({ x: gx + ox*G, y: gy + oy*G, type: 'wood', hp: 100, maxHp: 100, size: G });
+                }
+                walls.push({ x: gx - G, y: gy + 2*G, type: 'stone', hp: 200, maxHp: 200, size: G });
+                walls.push({ x: gx, y: gy + 2*G, type: 'stone', hp: 200, maxHp: 200, size: G });
+                spikes.push({ x: gx - 3*G, y: gy, damage: 25, size: G });
+                spikes.push({ x: gx + 3*G, y: gy, damage: 25, size: G });
+                campfires.push({ x: gx, y: gy - G, radius: 120, fuel: 100 });
+            };
+        }
+
         updateMouseWorldCoords();
 
         // Day / Night Cycle (Full day ~333 seconds at 0.0003 per frame)

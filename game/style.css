@@ -1,0 +1,112 @@
+/* Outlast - Survival Game Stylesheet */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body, html {
+  width: 100%; height: 100%; overflow: hidden;
+  background-color: #121614;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #e0e6e2;
+  user-select: none; -webkit-user-select: none;
+}
+
+#game-container { position: relative; width: 100vw; height: 100vh; }
+
+#gameCanvas {
+  display: block; width: 100%; height: 100%;
+  background: #233526; cursor: crosshair;
+}
+
+#hud { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; z-index: 10; padding: 14px; }
+
+#stats-panel { display: none !important;
+  position: absolute; top: 14px; left: 14px;
+  display: flex; flex-direction: column; gap: 7px;
+  background: rgba(18, 22, 20, 0.88); padding: 12px 16px;
+  border-radius: 8px; border: 1px solid #324436;
+  min-width: 250px; box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+}
+.stat-bar-container { display: flex; align-items: center; gap: 10px; }
+.stat-label { font-size: 11px; font-weight: 700; letter-spacing: 0.5px; width: 62px; text-transform: uppercase; color: #b8c9bd; }
+.bar-bg { flex-grow: 1; height: 10px; background: #1a221d; border-radius: 5px; overflow: hidden; border: 1px solid #324436; }
+.bar-fill { height: 100%; width: 100%; transition: width 0.12s linear; }
+#hp-bar { background: #c2413e; }
+#stamina-bar { background: #3b82f6; }
+#hunger-bar { background: #d97736; }
+.stat-val { font-size: 11px; color: #b8c9bd; width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+
+#resources-panel { display: none !important;
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 22px;
+  background: rgba(18, 22, 20, 0.88); padding: 10px 22px;
+  border-radius: 8px; border: 1px solid #324436;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+  font-size: 13px; font-weight: 600;
+}
+.resource-item { color: #b8c9bd; letter-spacing: 0.4px; }
+.resource-item span { color: #e8f0ea; font-variant-numeric: tabular-nums; margin-left: 4px; }
+
+#build-panel { display: none !important;
+  position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 10px; pointer-events: none;
+}
+.build-slot {
+  background: rgba(18, 22, 20, 0.88); padding: 8px 14px;
+  border-radius: 7px; border: 1px solid #324436;
+  font-size: 12px; color: #b8c9bd; white-space: nowrap;
+}
+.build-slot.selected { border-color: #d9b136; color: #f0e6c8; background: rgba(50, 44, 20, 0.9); }
+
+#day-night-panel {
+  position: absolute; top: 14px; right: 14px;
+  background: rgba(18, 22, 20, 0.88); padding: 10px 18px;
+  border-radius: 8px; border: 1px solid #324436; text-align: right;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+}
+#time-indicator { font-size: 15px; font-weight: 700; color: #e8f0ea; }
+#phase-indicator { font-size: 11px; color: #9db3a4; margin-top: 2px; text-transform: uppercase; letter-spacing: 1px; }
+
+#controls-hint { display: none !important;
+  position: absolute; bottom: 14px; left: 14px;
+  font-size: 10px; color: rgba(157, 179, 164, 0.55);
+  max-width: 300px; line-height: 1.5;
+}
+
+#wave-banner {
+  position: absolute; top: 22%; left: 50%; transform: translateX(-50%);
+  text-align: center; z-index: 20; pointer-events: none;
+  text-shadow: 0 2px 18px rgba(0,0,0,0.9);
+}
+#wave-banner h1 { font-size: 44px; color: #e8b8b8; letter-spacing: 3px; }
+#wave-banner p { font-size: 16px; color: #cbb; margin-top: 6px; }
+.hidden { display: none !important; }
+
+#vignette {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 5; opacity: 0;
+  box-shadow: inset 0 0 140px 60px rgba(180, 20, 20, 0.55);
+  transition: opacity 0.2s;
+}
+
+#game-over-screen {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(10, 12, 11, 0.88); z-index: 30;
+  display: flex; justify-content: center; align-items: center;
+}
+.modal-content {
+  background: rgba(24, 30, 26, 0.97); padding: 40px 56px;
+  border-radius: 12px; border: 1px solid #3a4a3e; text-align: center;
+}
+.modal-content h1 { font-size: 34px; margin-bottom: 18px; color: #e0e6e2; }
+.modal-content p { font-size: 15px; color: #9db3a4; margin: 6px 0; }
+#restart-btn {
+  margin-top: 22px; padding: 12px 34px; font-size: 15px; font-weight: 700;
+  background: #3a6b42; color: #e8f0ea; border: none; border-radius: 8px; cursor: pointer;
+}
+#restart-btn:hover { background: #477f50; }
+
+#minimapCanvas {
+  position: absolute; bottom: 14px; right: 14px;
+  border: 1px solid #324436; border-radius: 6px;
+  background: rgba(18, 22, 20, 0.85); z-index: 10;
+  width: 168px; height: 168px;
+}
