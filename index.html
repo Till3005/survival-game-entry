@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Outlast - Survival Game</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas"></canvas>
+        
+        <!-- HUD Overlay -->
+        <div id="hud">
+            <div id="stats-panel">
+                <div class="stat-bar-container">
+                    <span class="stat-label">HP</span>
+                    <div class="bar-bg"><div id="hp-bar" class="bar-fill"></div></div>
+                    <span id="hp-text" class="stat-val">100/100</span>
+                </div>
+                <div class="stat-bar-container">
+                    <span class="stat-label">Stamina</span>
+                    <div class="bar-bg"><div id="stamina-bar" class="bar-fill"></div></div>
+                    <span id="stamina-text" class="stat-val">100/100</span>
+                </div>
+                <div class="stat-bar-container">
+                    <span class="stat-label">Hunger</span>
+                    <div class="bar-bg"><div id="hunger-bar" class="bar-fill"></div></div>
+                    <span id="hunger-text" class="stat-val">100/100</span>
+                </div>
+            </div>
+
+            <div id="resources-panel">
+                <div class="resource-item">Wood: <span id="res-wood">0</span></div>
+                <div class="resource-item">Stone: <span id="res-stone">0</span></div>
+                <div class="resource-item">Food: <span id="res-food">0</span></div>
+            </div>
+
+            <div id="build-panel">
+                <div class="build-slot" id="slot-1">[1] Wood Wall (10W)</div>
+                <div class="build-slot" id="slot-2">[2] Stone Wall (15S)</div>
+                <div class="build-slot" id="slot-3">[3] Spike Trap (5W, 5S)</div>
+                <div class="build-slot" id="slot-4">[B] Campfire (20W, 20S)</div>
+            </div>
+
+            <div id="day-night-panel">
+                <div id="time-indicator">Day 1</div>
+                <div id="phase-indicator">Morning</div>
+            </div>
+
+            <div id="controls-hint">
+                WASD: Move | Shift: Sprint | Mouse: Aim | Click/Space: Attack | F: Eat Berry | 1-4: Build | B: Campfire | M: Mute
+            </div>
+        </div>
+
+        <!-- Wave Banner -->
+        <div id="wave-banner" class="hidden">
+            <h1 id="banner-title">Night Falls</h1>
+            <p id="banner-subtitle">Prepare for the horde!</p>
+        </div>
+
+        <!-- Damage Vignette -->
+        <div id="vignette"></div>
+
+        <!-- Game Over / Victory Screen -->
+        <div id="game-over-screen" class="hidden">
+            <div class="modal-content">
+                <h1 id="game-over-title">You Died</h1>
+                <p>Survived: <span id="final-nights">0</span> Nights</p>
+                <p>Enemies Slain: <span id="final-kills">0</span></p>
+                <p>Score: <span id="final-score">0</span></p>
+                <button id="restart-btn">Survive Again</button>
+            </div>
+        </div>
+    </div>
+
+    <canvas id="minimapCanvas"></canvas>
+    <script src="game.js"></script>
+</body>
+</html>
