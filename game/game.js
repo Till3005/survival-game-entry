@@ -1,1455 +1,1184 @@
-// Outlast - Complete Survival Game in Vanilla JS
-// Fully self-contained game logic in game.js
+(() => {
+'use strict';
 
-(function() {
-    'use strict';
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 1280;
+canvas.height = 800;
+canvas.style.cursor = 'crosshair';
 
-    // Canvas & Context Setup
-    const canvas = document.getElementById('gameCanvas');
-    if (!canvas) {
-        console.error('Canvas not found');
-        return;
+for (const id of ['hud', 'wave-banner', 'vignette', 'game-over-screen', 'minimapCanvas']) {
+  const el = document.getElementById(id);
+  if (el) el.style.display = 'none';
+}
+
+const lightCv = document.createElement('canvas');
+lightCv.width = 1280;
+lightCv.height = 800;
+const lctx = lightCv.getContext('2d');
+
+const VIEW_W = 1280, VIEW_H = 800, WORLD = 3200, GRID = 40, DAY_LENGTH = 300, TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
+const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; if (d < -Math.PI) d += TAU; return Math.abs(d); };
+const inRect = (px, py, r) => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+
+const ENEMY_TYPES = {
+  zombie: { r: 14, hp: 40, speed: 52, dmg: 8, color: '#c0392b' },
+  runner: { r: 11, hp: 20, speed: 108, dmg: 5, color: '#27ae60' },
+  brute: { r: 21, hp: 130, speed: 36, dmg: 18, color: '#8e44ad' }
+};
+
+const BUILDS = [
+  { name: 'Wood Wall', cost: { wood: 10 }, hp: 80, blocks: true },
+  { name: 'Stone Wall', cost: { stone: 15 }, hp: 160, blocks: true },
+  { name: 'Spikes', cost: { wood: 5, stone: 5 }, hp: 60, blocks: false },
+  { name: 'Campfire', cost: { wood: 20, stone: 20 }, hp: 100, blocks: false },
+  { name: 'Turret', cost: { wood: 30, stone: 25 }, hp: 120, blocks: true }
+];
+
+const START_BTN = { x: VIEW_W / 2 - 110, y: 470, w: 220, h: 58 };
+const RESTART_BTN = { x: VIEW_W / 2 - 120, y: 470, w: 240, h: 58 };
+
+let gameState = 'start';
+let timeElapsed = 0;
+let animT = 0;
+let dayTime = 0, day = 1, nightsSurvived = 0, kills = 0, score = 0;
+let enemies = [], buildings = [], nodes = [], particles = [], floaties = [], bullets = [];
+let occ = new Map();
+let cam = { x: 0, y: 0 };
+let shake = { t: 0, mag: 0 };
+let hurtFlash = 0, bannerT = 0, bannerMain = '', bannerSub = '';
+let wasNight = false, swing = 0, attackCd = 0, selectedBuild = 0;
+let keys = {};
+let mouse = { x: VIEW_W / 2, y: VIEW_H / 2, wx: WORLD / 2, wy: WORLD / 2, down: false };
+
+const player = {
+  x: WORLD / 2, y: WORLD / 2, r: 13,
+  hp: 100, maxHp: 100, hunger: 100, stamina: 100,
+  wood: 20, stone: 5, food: 2,
+  sprint: false, face: 0, moving: false
+};
+
+const stars = [];
+for (let i = 0; i < 150; i++) stars.push({ x: Math.random() * VIEW_W, y: Math.random() * VIEW_H, s: rand(0.6, 2.1), p: Math.random() * TAU });
+
+function makeNode(type, x, y) {
+  if (type === 'tree') return { type, x, y, r: 22, hp: 36, maxHp: 36, dead: false, respawn: 0, seed: Math.random() * TAU };
+  if (type === 'rock') {
+    const n = 7 + Math.floor(Math.random() * 3), R = rand(13, 20), pts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * TAU, rr = R * rand(0.75, 1.15);
+      pts.push([Math.cos(a) * rr, Math.sin(a) * rr * 0.8]);
     }
-    const ctx = canvas.getContext('2d');
+    return { type, x, y, r: R + 4, hp: 48, maxHp: 48, dead: false, respawn: 0, pts, seed: Math.random() * TAU };
+  }
+  return { type: 'bush', x, y, r: 15, ready: true, cd: 0, seed: Math.random() * TAU };
+}
 
-    // Handle Resize
-    function resizeCanvas() {
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
+function genNodes() {
+  const arr = [], used = new Set();
+  const trySpot = () => {
+    for (let t = 0; t < 30; t++) {
+      const x = rand(70, WORLD - 70), y = rand(70, WORLD - 70);
+      if (dist(x, y, WORLD / 2, WORLD / 2) < 260) continue;
+      const k = Math.floor(x / GRID) + ',' + Math.floor(y / GRID);
+      if (used.has(k)) continue;
+      used.add(k);
+      return { x, y };
     }
-    window.addEventListener('resize', resizeCanvas);
-    resizeCanvas();
+    return null;
+  };
+  for (let i = 0; i < 95; i++) { const s = trySpot(); if (s) arr.push(makeNode('tree', s.x, s.y)); }
+  for (let i = 0; i < 55; i++) { const s = trySpot(); if (s) arr.push(makeNode('rock', s.x, s.y)); }
+  for (let i = 0; i < 38; i++) { const s = trySpot(); if (s) arr.push(makeNode('bush', s.x, s.y)); }
+  return arr;
+}
 
-    // Audio Context (Procedural Sound Generator)
-    let audioCtx = null;
-    let muted = false;
+function addBuilding(bi, gx, gy) {
+  const def = BUILDS[bi], k = gx + ',' + gy;
+  if (occ.has(k) || gx < 0 || gy < 0 || gx >= WORLD / GRID || gy >= WORLD / GRID) return null;
+  const b = { bi, type: def, gx, gy, x: (gx + 0.5) * GRID, y: (gy + 0.5) * GRID, hp: def.hp, maxHp: def.hp, cd: 0, flash: 0, angle: 0, dead: false };
+  occ.set(k, b);
+  buildings.push(b);
+  return b;
+}
 
-    function initAudio() {
-        if (!audioCtx) {
-            const AudioContext = window.AudioContext || window.webkitAudioContext;
-            if (AudioContext) {
-                audioCtx = new AudioContext();
-            }
-        }
-        if (audioCtx && audioCtx.state === 'suspended') {
-            audioCtx.resume();
-        }
+const canAfford = cost => (cost.wood || 0) <= player.wood && (cost.stone || 0) <= player.stone;
+const pay = cost => { player.wood -= cost.wood || 0; player.stone -= cost.stone || 0; };
+const costStr = cost => [cost.wood ? cost.wood + 'W' : '', cost.stone ? cost.stone + 'S' : ''].filter(Boolean).join(' ');
+
+function floaty(x, y, txt, color) {
+  floaties.push({ x, y, txt, color, t: 1 });
+  if (floaties.length > 80) floaties.shift();
+}
+
+function burst(x, y, color, n, spd) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, s = rand(spd * 0.3, spd);
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 40, life: rand(0.3, 0.7), color, sz: rand(1.5, 3.5) });
+  }
+  if (particles.length > 400) particles.splice(0, particles.length - 400);
+}
+
+function mkEnemy(type, scale) {
+  const t = ENEMY_TYPES[type];
+  return {
+    type, x: 0, y: 0, r: t.r, hp: t.hp * scale, maxHp: t.hp * scale,
+    speed: t.speed * rand(0.9, 1.1), dmg: t.dmg, color: t.color,
+    flash: 0, hitCd: rand(0, 0.5), spikeT: 0, dead: false
+  };
+}
+
+function spawnWave() {
+  const n = day, scale = 1 + (n - 1) * 0.15, list = [];
+  const z = 3 + (n - 1) * 2;
+  const r = n >= 2 ? (n - 1) * 2 : 0;
+  const br = n >= 3 ? n - 2 : 0;
+  for (let i = 0; i < z; i++) list.push(mkEnemy('zombie', scale));
+  for (let i = 0; i < r; i++) list.push(mkEnemy('runner', scale));
+  for (let i = 0; i < br; i++) list.push(mkEnemy('brute', scale));
+  for (const e of list) {
+    const a = Math.random() * TAU, d = rand(650, 1050);
+    e.x = clamp(player.x + Math.cos(a) * d, 40, WORLD - 40);
+    e.y = clamp(player.y + Math.sin(a) * d, 40, WORLD - 40);
+    enemies.push(e);
+  }
+}
+
+function init() {
+  dayTime = 0; day = 1; nightsSurvived = 0; kills = 0; score = 0;
+  enemies = []; buildings = []; particles = []; floaties = []; bullets = [];
+  occ = new Map();
+  nodes = genNodes();
+  player.x = WORLD / 2; player.y = WORLD / 2;
+  player.maxHp = 100; player.hp = 100; player.hunger = 100; player.stamina = 100;
+  player.wood = 20; player.stone = 5; player.food = 2;
+  player.sprint = false;
+  swing = 0; attackCd = 0; wasNight = false; bannerT = 0; hurtFlash = 0;
+  shake.t = 0; selectedBuild = 0;
+  cam.x = clamp(player.x - VIEW_W / 2, 0, WORLD - VIEW_W);
+  cam.y = clamp(player.y - VIEW_H / 2, 0, WORLD - VIEW_H);
+}
+
+function hitEnemy(e, dmg, kx, ky) {
+  if (e.dead) return;
+  e.hp -= dmg;
+  e.flash = 0.14;
+  e.x += kx; e.y += ky;
+  floaty(e.x, e.y - e.r - 4, '-' + Math.round(dmg), '#ffd35a');
+  burst(e.x, e.y, '#d63c2f', 5, 130);
+  if (e.hp <= 0) { e.dead = true; kills++; burst(e.x, e.y, e.color, 16, 200); }
+}
+
+function hitNode(n) {
+  if (n.type === 'tree') {
+    n.hp -= 12;
+    player.wood += 2;
+    floaty(n.x, n.y - 24, '+2 wood', '#c9a06a');
+    burst(n.x, n.y - 14, '#3b8039', 6, 120);
+    if (n.hp <= 0) {
+      n.dead = true; n.respawn = rand(70, 140);
+      player.wood += 4;
+      floaty(n.x, n.y - 30, '+4 wood', '#c9a06a');
+      burst(n.x, n.y - 12, '#2e6b2f', 14, 180);
     }
-
-    function playSound(type) {
-        if (muted || !audioCtx) return;
-        try {
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
-            osc.connect(gain);
-            gain.connect(audioCtx.destination);
-
-            const now = audioCtx.currentTime;
-
-            if (type === 'hit') {
-                osc.type = 'sawtooth';
-                osc.frequency.setValueAtTime(120, now);
-                osc.frequency.exponentialRampToValueAtTime(30, now + 0.1);
-                gain.gain.setValueAtTime(0.3, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.1);
-                osc.start(now);
-                osc.stop(now + 0.1);
-            } else if (type === 'chop') {
-                osc.type = 'triangle';
-                osc.frequency.setValueAtTime(200, now);
-                osc.frequency.exponentialRampToValueAtTime(80, now + 0.08);
-                gain.gain.setValueAtTime(0.2, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.08);
-                osc.start(now);
-                osc.stop(now + 0.08);
-            } else if (type === 'build') {
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(300, now);
-                osc.frequency.exponentialRampToValueAtTime(600, now + 0.15);
-                gain.gain.setValueAtTime(0.25, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.15);
-                osc.start(now);
-                osc.stop(now + 0.15);
-            } else if (type === 'eat') {
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(400, now);
-                osc.frequency.linearRampToValueAtTime(700, now + 0.12);
-                gain.gain.setValueAtTime(0.2, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.12);
-                osc.start(now);
-                osc.stop(now + 0.12);
-            } else if (type === 'hurt') {
-                osc.type = 'sawtooth';
-                osc.frequency.setValueAtTime(80, now);
-                osc.frequency.linearRampToValueAtTime(30, now + 0.2);
-                gain.gain.setValueAtTime(0.4, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.2);
-                osc.start(now);
-                osc.stop(now + 0.2);
-            } else if (type === 'swing') {
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(150, now);
-                osc.frequency.exponentialRampToValueAtTime(50, now + 0.1);
-                gain.gain.setValueAtTime(0.15, now);
-                gain.gain.linearRampToValueAtTime(0.01, now + 0.1);
-                osc.start(now);
-                osc.stop(now + 0.1);
-            }
-        } catch (e) {
-            // Ignore audio errors
-        }
+  } else if (n.type === 'rock') {
+    n.hp -= 12;
+    player.stone += 2;
+    floaty(n.x, n.y - 20, '+2 stone', '#cfd8dc');
+    burst(n.x, n.y, '#9aa5ae', 6, 130);
+    if (n.hp <= 0) {
+      n.dead = true; n.respawn = rand(80, 150);
+      player.stone += 3;
+      floaty(n.x, n.y - 26, '+3 stone', '#cfd8dc');
+      burst(n.x, n.y, '#8d99a6', 14, 190);
     }
-
-    // Game Constants & Map Size
-    const MAP_SIZE = 4000;
-    const GRID_SIZE = 40;
-
-    // Game State
-    let gameState = 'MENU'; // MENU, PLAYING, GAMEOVER
-    let score = 0;
-    let timeElapsed = 0;
-    let dayTime = 0; // 0 to 1 (0-0.75 is day, 0.75-1 is night)
-    let dayNumber = 1;
-    let isNight = false;
-    let waveAnnounceTimer = 0;
-    let waveText = '';
-
-    // Camera
-    const camera = {
-        x: 0,
-        y: 0,
-        shakeTimer: 0,
-        shakeIntensity: 0
-    };
-
-    // Input Tracking
-    const keys = {};
-    const mouse = {
-        x: 0,
-        y: 0,
-        worldX: 0,
-        worldY: 0,
-        down: false,
-        rightDown: false
-    };
-
-    window.addEventListener('keydown', (e) => {
-        initAudio();
-        keys[e.code] = true;
-
-        if (e.code === 'KeyM') {
-            muted = !muted;
-        }
-        if (e.code === 'Digit1') selectedBuild = 'wood_wall';
-        if (e.code === 'Digit2') selectedBuild = 'stone_wall';
-        if (e.code === 'Digit3') selectedBuild = 'spike';
-        if (e.code === 'KeyB') tryBuildCampfire();
-        if (e.code === 'KeyF' && gameState === 'PLAYING') playerEat();
-    });
-
-    window.addEventListener('keyup', (e) => {
-        keys[e.code] = false;
-    });
-
-    window.addEventListener('mousemove', (e) => {
-        mouse.x = e.clientX;
-        mouse.y = e.clientY;
-        updateMouseWorldCoords();
-    });
-
-    window.addEventListener('mousedown', (e) => {
-        initAudio();
-        if (e.button === 0) mouse.down = true;
-        if (e.button === 2) mouse.rightDown = true;
-    });
-
-    window.addEventListener('mouseup', (e) => {
-        if (e.button === 0) mouse.down = false;
-        if (e.button === 2) mouse.rightDown = false;
-    });
-
-    window.addEventListener('contextmenu', (e) => e.preventDefault());
-
-    function updateMouseWorldCoords() {
-        mouse.worldX = mouse.x + camera.x;
-        mouse.worldY = mouse.y + camera.y;
+  } else if (n.type === 'bush') {
+    if (n.ready) {
+      n.ready = false; n.cd = rand(25, 40);
+      player.food += 3;
+      floaty(n.x, n.y - 18, '+3 food', '#ff6b6b');
+      burst(n.x, n.y - 6, '#d63031', 8, 110);
+    } else {
+      floaty(n.x, n.y - 18, '...', '#99aabb');
     }
+  }
+}
 
-    // Player Object
-    let player = {
-        x: MAP_SIZE / 2,
-        y: MAP_SIZE / 2,
-        radius: 16,
-        speed: 3.5,
-        vx: 0,
-        vy: 0,
-        hp: 100,
-        maxHp: 100,
-        hunger: 100,
-        maxHunger: 100,
-        stamina: 100,
-        maxStamina: 100,
-        wood: 50,
-        stone: 30,
-        food: 10,
-        attackCooldown: 0,
-        isAttacking: false,
-        attackAngle: 0,
-        attackDuration: 0,
-        facing: 0,
-        invincibleTimer: 0
-    };
-
-    // Collections
-    let trees = [];
-    let rocks = [];
-    let berries = [];
-    let walls = [];
-    let spikes = [];
-    let campfires = [];
-    let enemies = [];
-    let particles = [];
-    let floatingTexts = [];
-    let enemyProjectiles = [];
-
-    let selectedBuild = 'wood_wall'; // wood_wall, stone_wall, spike
-
-    // Initialize Map Entities
-    function initMap() {
-        trees = [];
-        rocks = [];
-        berries = [];
-        walls = [];
-        spikes = [];
-        campfires = [];
-        enemies = [];
-        particles = [];
-        floatingTexts = [];
-        enemyProjectiles = [];
-
-        // Spawn trees
-        for (let i = 0; i < 300; i++) {
-            let tx, ty, valid;
-            do {
-                tx = Math.random() * (MAP_SIZE - 400) + 200;
-                ty = Math.random() * (MAP_SIZE - 400) + 200;
-                let distToCenter = Math.hypot(tx - MAP_SIZE / 2, ty - MAP_SIZE / 2);
-                valid = distToCenter > 250;
-            } while (!valid);
-
-            trees.push({
-                x: tx,
-                y: ty,
-                radius: 24,
-                hp: 50,
-                maxHp: 50
-            });
-        }
-
-        // Spawn rocks
-        for (let i = 0; i < 200; i++) {
-            let rx, ry, valid;
-            do {
-                rx = Math.random() * (MAP_SIZE - 400) + 200;
-                ry = Math.random() * (MAP_SIZE - 400) + 200;
-                let distToCenter = Math.hypot(rx - MAP_SIZE / 2, ry - MAP_SIZE / 2);
-                valid = distToCenter > 250;
-            } while (!valid);
-
-            rocks.push({
-                x: rx,
-                y: ry,
-                radius: 20,
-                hp: 80,
-                maxHp: 80
-            });
-        }
-
-        // Spawn berry bushes
-        for (let i = 0; i < 150; i++) {
-            let bx, by, valid;
-            do {
-                bx = Math.random() * (MAP_SIZE - 400) + 200;
-                by = Math.random() * (MAP_SIZE - 400) + 200;
-                let distToCenter = Math.hypot(bx - MAP_SIZE / 2, by - MAP_SIZE / 2);
-                valid = distToCenter > 200;
-            } while (!valid);
-
-            berries.push({
-                x: bx,
-                y: by,
-                radius: 14,
-                harvested: false,
-                respawnTimer: 0
-            });
-        }
+function doAttack() {
+  if (attackCd > 0) return;
+  attackCd = 0.45;
+  swing = 0.22;
+  player.stamina = Math.max(0, player.stamina - 6);
+  const reach = 58, halfArc = 1.0;
+  for (const e of enemies) {
+    const a = Math.atan2(e.y - player.y, e.x - player.x);
+    if (dist(player.x, player.y, e.x, e.y) < reach + e.r && angleDiff(a, player.face) < halfArc) {
+      hitEnemy(e, 22, Math.cos(a) * 14, Math.sin(a) * 14);
     }
+  }
+  for (const n of nodes) {
+    if (n.dead) continue;
+    const a = Math.atan2(n.y - player.y, n.x - player.x);
+    if (dist(player.x, player.y, n.x, n.y) < reach + n.r && angleDiff(a, player.face) < halfArc) hitNode(n);
+  }
+}
 
-    // Start Game
-    function startGame() {
+function damagePlayer(dmg) {
+  player.hp -= dmg;
+  hurtFlash = 0.5;
+  shake.t = 0.3;
+  shake.mag = 9;
+  floaty(player.x, player.y - 22, '-' + Math.round(dmg), '#ff5a4e');
+  burst(player.x, player.y, '#c0392b', 8, 150);
+  if (player.hp <= 0) die();
+}
 
-        gameState = 'PLAYING';
-        score = 0;
-        timeElapsed = 0;
-        dayTime = 0.1; // Start at dawn
-        dayNumber = 1;
-        isNight = false;
-        waveAnnounceTimer = 0;
+function damageBuilding(b, dmg) {
+  b.hp -= dmg;
+  const col = b.bi === 1 ? '#9aa5ae' : '#a5794e';
+  burst(b.x, b.y, col, 6, 120);
+  floaty(b.x, b.y - 26, '-' + Math.round(dmg), '#eeeeee');
+  if (b.hp <= 0) {
+    b.dead = true;
+    occ.delete(b.gx + ',' + b.gy);
+    burst(b.x, b.y, col, 16, 200);
+    floaty(b.x, b.y - 34, 'Destroyed!', '#ff5a4e');
+  }
+}
 
-        player.x = MAP_SIZE / 2;
-        player.y = MAP_SIZE / 2;
-        player.hp = 100;
-        player.maxHp = 100;
-        player.hunger = 100;
-        player.maxHunger = 100;
-        player.stamina = 100;
-        player.maxStamina = 100;
-        player.wood = 50;
-        player.stone = 30;
-        player.food = 10;
-        player.attackCooldown = 0;
-        player.isAttacking = false;
-        player.invincibleTimer = 0;
+function die() {
+  player.hp = 0;
+  score = nightsSurvived * 100 + kills * 10;
+  gameState = 'gameover';
+  burst(player.x, player.y, '#e74c3c', 30, 260);
+  shake.t = 0.5;
+  shake.mag = 14;
+}
 
-        initMap();
+function eat() {
+  if (player.food <= 0) { floaty(player.x, player.y - 24, 'No food!', '#ff5a4e'); return; }
+  let near = false;
+  for (const b of buildings) if (b.bi === 3 && dist(b.x, b.y, player.x, player.y) < 130) { near = true; break; }
+  player.food--;
+  if (near) {
+    player.hunger = Math.min(100, player.hunger + 45);
+    player.hp = Math.min(player.maxHp, player.hp + 15);
+    floaty(player.x, player.y - 24, 'Cooked! +45', '#f39c12');
+  } else {
+    player.hunger = Math.min(100, player.hunger + 30);
+    player.hp = Math.min(player.maxHp, player.hp + 5);
+    floaty(player.x, player.y - 24, '+30 food', '#ff6b6b');
+  }
+}
+
+function placeBuilding() {
+  const def = BUILDS[selectedBuild];
+  const gx = Math.floor(mouse.wx / GRID), gy = Math.floor(mouse.wy / GRID);
+  if (occ.has(gx + ',' + gy)) { floaty(mouse.wx, mouse.wy, 'Blocked', '#99aabb'); return; }
+  if (!canAfford(def.cost)) { floaty(mouse.wx, mouse.wy, 'Not enough resources', '#ff5a4e'); return; }
+  const rx = gx * GRID, ry = gy * GRID;
+  const cx = clamp(player.x, rx, rx + GRID), cy = clamp(player.y, ry, ry + GRID);
+  if (dist(player.x, player.y, cx, cy) < player.r + 3) { floaty(mouse.wx, mouse.wy, 'Too close', '#ff5a4e'); return; }
+  pay(def.cost);
+  addBuilding(selectedBuild, gx, gy);
+  burst((gx + 0.5) * GRID, (gy + 0.5) * GRID, '#d9c9a3', 8, 110);
+}
+
+function resolveBuildingCollision(ent) {
+  const gx = Math.floor(ent.x / GRID), gy = Math.floor(ent.y / GRID);
+  for (let oy = -1; oy <= 1; oy++) {
+    for (let ox = -1; ox <= 1; ox++) {
+      const b = occ.get((gx + ox) + ',' + (gy + oy));
+      if (!b || !b.type.blocks || b.dead) continue;
+      const rx = b.gx * GRID, ry = b.gy * GRID;
+      const cx = clamp(ent.x, rx, rx + GRID), cy = clamp(ent.y, ry, ry + GRID);
+      const dx = ent.x - cx, dy = ent.y - cy, d2 = dx * dx + dy * dy;
+      if (d2 < ent.r * ent.r && d2 > 0.0001) {
+        const d = Math.sqrt(d2), push = ent.r - d;
+        ent.x += (dx / d) * push;
+        ent.y += (dy / d) * push;
+      }
     }
+  }
+}
 
-    // Particle System
-    function addParticle(x, y, color, speed, size, life) {
-        const angle = Math.random() * Math.PI * 2;
-        const spd = Math.random() * speed + 1;
-        particles.push({
-            x: x,
-            y: y,
-            vx: Math.cos(angle) * spd,
-            vy: Math.sin(angle) * spd,
-            color: color,
-            size: size || 3,
-            life: life || 30,
-            maxLife: life || 30
-        });
+function updatePlayer(dt) {
+  let mx = 0, my = 0;
+  if (keys['w'] || keys['arrowup']) my -= 1;
+  if (keys['s'] || keys['arrowdown']) my += 1;
+  if (keys['a'] || keys['arrowleft']) mx -= 1;
+  if (keys['d'] || keys['arrowright']) mx += 1;
+  player.moving = !!(mx || my);
+  const wantSprint = !!(keys['shift'] && player.moving && player.stamina > 1);
+  player.sprint = wantSprint;
+  const sp = wantSprint ? 300 : 185;
+  if (player.moving) {
+    const l = Math.hypot(mx, my);
+    player.x += (mx / l) * sp * dt;
+    player.y += (my / l) * sp * dt;
+  }
+  player.x = clamp(player.x, player.r, WORLD - player.r);
+  player.y = clamp(player.y, player.r, WORLD - player.r);
+  resolveBuildingCollision(player);
+  player.face = Math.atan2(mouse.wy - player.y, mouse.wx - player.x);
+  if (wantSprint) player.stamina = Math.max(0, player.stamina - 20 * dt);
+  else player.stamina = Math.min(100, player.stamina + 15 * dt);
+  player.hunger = Math.max(0, player.hunger - (0.3 + (wantSprint ? 0.5 : 0)) * dt);
+  if (player.hunger <= 0) {
+    player.hp -= 2 * dt;
+    if (player.hp <= 0) die();
+  } else if (player.hunger > 50 && player.hp < player.maxHp) {
+    player.hp = Math.min(player.maxHp, player.hp + 0.8 * dt);
+  }
+  attackCd -= dt;
+  if ((mouse.down || keys[' ']) && attackCd <= 0) doAttack();
+  swing -= dt;
+}
+
+function updateNodes(dt) {
+  for (const n of nodes) {
+    if (n.dead) {
+      n.respawn -= dt;
+      if (n.respawn <= 0) { n.dead = false; if (n.maxHp) n.hp = n.maxHp; }
+    } else if (n.type === 'bush' && !n.ready) {
+      n.cd -= dt;
+      if (n.cd <= 0) n.ready = true;
     }
+  }
+}
 
-    function addFloatingText(x, y, text, color) {
-        floatingTexts.push({
-            x: x,
-            y: y,
-            text: text,
-            color: color || '#fff',
-            life: 40
-        });
+function updateEnemies(dt) {
+  for (const e of enemies) {
+    e.flash -= dt;
+    e.hitCd -= dt;
+    e.spikeT -= dt;
+    const gx = Math.floor(e.x / GRID), gy = Math.floor(e.y / GRID);
+    let targetBuilding = null;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const b = occ.get((gx + ox) + ',' + (gy + oy));
+        if (!b || !b.type.blocks || b.dead) continue;
+        const rx = b.gx * GRID, ry = b.gy * GRID;
+        const cx = clamp(e.x, rx, rx + GRID), cy = clamp(e.y, ry, ry + GRID);
+        if (dist(e.x, e.y, cx, cy) < e.r + 8) targetBuilding = b;
+      }
     }
-
-    // Collision Helper
-    function checkCircleCollision(x1, y1, r1, x2, y2, r2) {
-        let distSq = (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2);
-        return distSq <= (r1 + r2) * (r1 + r2);
+    if (targetBuilding && e.hitCd <= 0) {
+      e.hitCd = 1.0;
+      damageBuilding(targetBuilding, e.dmg);
     }
-
-    // Building Actions
-    function tryBuild() {
-        let gridX = Math.round(mouse.worldX / GRID_SIZE) * GRID_SIZE;
-        let gridY = Math.round(mouse.worldY / GRID_SIZE) * GRID_SIZE;
-
-        // Check distance to player
-        let dist = Math.hypot(gridX - player.x, gridY - player.y);
-        if (dist > 180) {
-            addFloatingText(player.x, player.y - 20, 'Too far to build!', '#ff6b6b');
-            return;
-        }
-
-        // Check overlap with existing structures
-        for (let w of walls) {
-            if (Math.abs(w.x - gridX) < 5 && Math.abs(w.y - gridY) < 5) return;
-        }
-        for (let s of spikes) {
-            if (Math.abs(s.x - gridX) < 5 && Math.abs(s.y - gridY) < 5) return;
-        }
-        for (let c of campfires) {
-            if (Math.abs(c.x - gridX) < 5 && Math.abs(c.y - gridY) < 5) return;
-        }
-
-        if (selectedBuild === 'wood_wall') {
-            if (player.wood >= 10) {
-                player.wood -= 10;
-                walls.push({ x: gridX, y: gridY, type: 'wood', hp: 100, maxHp: 100, size: GRID_SIZE });
-                playSound('build');
-                for (let i = 0; i < 8; i++) addParticle(gridX, gridY, '#8b5a2b', 2, 4, 25);
-            } else {
-                addFloatingText(player.x, player.y - 20, 'Need 10 Wood', '#ff6b6b');
-            }
-        } else if (selectedBuild === 'stone_wall') {
-            if (player.stone >= 15) {
-                player.stone -= 15;
-                walls.push({ x: gridX, y: gridY, type: 'stone', hp: 300, maxHp: 300, size: GRID_SIZE });
-                playSound('build');
-                for (let i = 0; i < 8; i++) addParticle(gridX, gridY, '#888888', 2, 4, 25);
-            } else {
-                addFloatingText(player.x, player.y - 20, 'Need 15 Stone', '#ff6b6b');
-            }
-        } else if (selectedBuild === 'spike') {
-            if (player.wood >= 5 && player.stone >= 5) {
-                player.wood -= 5;
-                player.stone -= 5;
-                spikes.push({ x: gridX, y: gridY, damage: 25, size: GRID_SIZE });
-                playSound('build');
-                for (let i = 0; i < 8; i++) addParticle(gridX, gridY, '#aaaaaa', 2, 3, 25);
-            } else {
-                addFloatingText(player.x, player.y - 20, 'Need 5 Wood & 5 Stone', '#ff6b6b');
-            }
-        }
+    if (e.spikeT <= 0) {
+      const b = occ.get(gx + ',' + gy);
+      if (b && !b.dead && b.bi === 2) { hitEnemy(e, 9, 0, 0); e.spikeT = 0.5; }
     }
-
-    function tryBuildCampfire() {
-        let gridX = Math.round(mouse.worldX / GRID_SIZE) * GRID_SIZE;
-        let gridY = Math.round(mouse.worldY / GRID_SIZE) * GRID_SIZE;
-
-        let dist = Math.hypot(gridX - player.x, gridY - player.y);
-        if (dist > 180) {
-            addFloatingText(player.x, player.y - 20, 'Too far to build campfire!', '#ff6b6b');
-            return;
-        }
-
-        for (let w of walls) {
-            if (Math.abs(w.x - gridX) < 5 && Math.abs(w.y - gridY) < 5) return;
-        }
-        for (let s of spikes) {
-            if (Math.abs(s.x - gridX) < 5 && Math.abs(s.y - gridY) < 5) return;
-        }
-        for (let c of campfires) {
-            if (Math.abs(c.x - gridX) < 5 && Math.abs(c.y - gridY) < 5) return;
-        }
-
-        if (player.wood >= 20 && player.stone >= 20) {
-            player.wood -= 20;
-            player.stone -= 20;
-            campfires.push({ x: gridX, y: gridY, radius: 120, fuel: 100 });
-            playSound('build');
-            for (let i = 0; i < 15; i++) addParticle(gridX, gridY, '#ffaa00', 3, 4, 30);
-            addFloatingText(gridX, gridY - 20, 'Campfire Built!', '#ffcc00');
-        } else {
-            addFloatingText(player.x, player.y - 20, 'Need 20 Wood & 20 Stone', '#ff6b6b');
-        }
+    let ax = player.x - e.x, ay = player.y - e.y;
+    if (targetBuilding) { ax = targetBuilding.x - e.x; ay = targetBuilding.y - e.y; }
+    const d = Math.hypot(ax, ay) || 1;
+    e.x += (ax / d) * e.speed * dt;
+    e.y += (ay / d) * e.speed * dt;
+    resolveBuildingCollision(e);
+    if (!targetBuilding && dist(e.x, e.y, player.x, player.y) < e.r + player.r + 8 && e.hitCd <= 0) {
+      e.hitCd = 1.0;
+      damagePlayer(e.dmg);
     }
-
-    function playerEat() {
-        if (player.food > 0 && player.hunger < player.maxHunger) {
-            player.food--;
-            player.hunger = Math.min(player.maxHunger, player.hunger + 30);
-            player.hp = Math.min(player.maxHp, player.hp + 10);
-            playSound('eat');
-            addFloatingText(player.x, player.y - 25, '+30 Hunger, +10 HP', '#51cf66');
-        }
+  }
+  for (let i = 0; i < enemies.length; i++) {
+    const a = enemies[i];
+    for (let j = i + 1; j < enemies.length; j++) {
+      const b = enemies[j];
+      const dx = b.x - a.x, dy = b.y - a.y, rr = a.r + b.r - 4, d2 = dx * dx + dy * dy;
+      if (d2 < rr * rr && d2 > 0.001) {
+        const d = Math.sqrt(d2), push = ((rr - d) / d) * 0.5;
+        a.x -= dx * push; a.y -= dy * push;
+        b.x += dx * push; b.y += dy * push;
+      }
     }
+  }
+  enemies = enemies.filter(e => !e.dead);
+}
 
-    // Attack Mechanic
-    function playerAttack() {
-        if (player.attackCooldown > 0 || player.stamina < 10) return;
-        player.stamina -= 10;
-        player.attackCooldown = 18; // frames
-        player.isAttacking = true;
-        player.attackDuration = 12;
-        player.attackAngle = Math.atan2(mouse.worldY - player.y, mouse.worldX - player.x);
-        playSound('swing');
-
-        // Slash particles at aim position
-        const slashDist = player.radius + 25;
-        const slashX = player.x + Math.cos(player.attackAngle) * slashDist;
-        const slashY = player.y + Math.sin(player.attackAngle) * slashDist;
-        const slashColors = ['#ffffff', '#ffec99', '#ffd43b'];
-        const slashCount = 3 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < slashCount; i++) {
-            addParticle(slashX, slashY, slashColors[Math.floor(Math.random() * slashColors.length)], 2.5, 3, 30);
+function updateBuildings(dt) {
+  for (const b of buildings) {
+    if (b.dead) continue;
+    if (b.bi === 4) {
+      b.cd -= dt;
+      b.flash -= dt;
+      let best = null, bd = 270;
+      for (const e of enemies) {
+        const d = dist(b.x, b.y, e.x, e.y);
+        if (d < bd) { bd = d; best = e; }
+      }
+      if (best) {
+        b.angle = Math.atan2(best.y - b.y, best.x - b.x);
+        if (b.cd <= 0) {
+          b.cd = 0.9;
+          b.flash = 0.09;
+          bullets.push({ x: b.x + Math.cos(b.angle) * 18, y: b.y + Math.sin(b.angle) * 18, vx: Math.cos(b.angle) * 640, vy: Math.sin(b.angle) * 640, life: 0.6, dmg: 14 });
         }
+      }
+    } else if (b.bi === 3) {
+      const t = dayTime / DAY_LENGTH;
+      if (t >= 0.45 && player.hp < player.maxHp && dist(b.x, b.y, player.x, player.y) < 130) {
+        player.hp = Math.min(player.maxHp, player.hp + 3 * dt);
+      }
+    }
+  }
+  buildings = buildings.filter(b => !b.dead);
+}
 
-        // Check hits on trees
-        for (let t of trees) {
-            let dist = Math.hypot(t.x - player.x, t.y - player.y);
-            if (dist < player.radius + t.radius + 15) {
-                t.hp -= 25;
-                playSound('chop');
-                for (let i = 0; i < 6; i++) addParticle(t.x, t.y, '#8b5a2b', 3, 3, 20);
-                addFloatingText(t.x, t.y - 15, '-25', '#ff922b');
-                if (t.hp <= 0) {
-                    player.wood += 15;
-                    addFloatingText(t.x, t.y - 30, '+15 Wood', '#51cf66');
-                }
-            }
+function updateBullets(dt) {
+  for (const bl of bullets) {
+    bl.life -= dt;
+    bl.x += bl.vx * dt;
+    bl.y += bl.vy * dt;
+    for (const e of enemies) {
+      if (!e.dead && dist(bl.x, bl.y, e.x, e.y) < e.r + 4) {
+        hitEnemy(e, bl.dmg, bl.vx * 0.01, bl.vy * 0.01);
+        bl.life = 0;
+        break;
+      }
+    }
+  }
+  bullets = bullets.filter(b => b.life > 0);
+}
+
+function updateParticles(dt) {
+  for (const p of particles) {
+    p.life -= dt;
+    p.vy += 260 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+  }
+  particles = particles.filter(p => p.life > 0);
+  for (const f of floaties) { f.t -= 1.1 * dt; f.y -= 42 * dt; }
+  floaties = floaties.filter(f => f.t > 0);
+}
+
+function update(dt) {
+  dayTime += dt;
+  if (dayTime >= DAY_LENGTH) {
+    dayTime -= DAY_LENGTH;
+    nightsSurvived++;
+    day++;
+    bannerT = 4;
+    bannerMain = 'DAWN';
+    bannerSub = 'Night ' + nightsSurvived + ' survived!  +' + (nightsSurvived * 100) + ' pts';
+  }
+  const t = dayTime / DAY_LENGTH;
+  const nightNow = t >= 0.55 && t < 0.93;
+  if (nightNow && !wasNight) {
+    wasNight = true;
+    bannerT = 4;
+    bannerMain = 'NIGHT FALLS';
+    bannerSub = 'Wave ' + day + ': the horde approaches!';
+    spawnWave();
+  }
+  if (t < 0.45) wasNight = false;
+  mouse.wx = mouse.x + cam.x;
+  mouse.wy = mouse.y + cam.y;
+  updatePlayer(dt);
+  if (gameState !== 'playing') return;
+  updateNodes(dt);
+  updateEnemies(dt);
+  updateBuildings(dt);
+  updateBullets(dt);
+  updateParticles(dt);
+  cam.x = clamp(player.x - VIEW_W / 2, 0, WORLD - VIEW_W);
+  cam.y = clamp(player.y - VIEW_H / 2, 0, WORLD - VIEW_H);
+  shake.t -= dt;
+  hurtFlash -= dt;
+  bannerT -= dt;
+}
+
+function inView(x, y, m) {
+  return x > cam.x - m && x < cam.x + VIEW_W + m && y > cam.y - m && y < cam.y + VIEW_H + m;
+}
+
+function drawGrass() {
+  const x0 = Math.max(0, Math.floor(cam.x / GRID)), y0 = Math.max(0, Math.floor(cam.y / GRID));
+  const x1 = Math.min(WORLD / GRID - 1, Math.ceil((cam.x + VIEW_W) / GRID));
+  const y1 = Math.min(WORLD / GRID - 1, Math.ceil((cam.y + VIEW_H) / GRID));
+  for (let ty = y0; ty <= y1; ty++) {
+    for (let tx = x0; tx <= x1; tx++) {
+      ctx.fillStyle = ((tx + ty) & 1) ? '#48894a' : '#3f7a3e';
+      ctx.fillRect(tx * GRID, ty * GRID, GRID, GRID);
+    }
+  }
+}
+
+function drawNodes() {
+  for (const n of nodes) {
+    if (!inView(n.x, n.y, 60)) continue;
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath();
+    ctx.ellipse(n.x + 3, n.y + n.r * 0.55, n.r * 0.8, n.r * 0.35, 0, 0, TAU);
+    ctx.fill();
+    if (n.type === 'tree') {
+      if (n.dead) {
+        ctx.fillStyle = '#6b4a2b';
+        ctx.beginPath(); ctx.arc(n.x, n.y + 6, 8, 0, TAU); ctx.fill();
+        ctx.strokeStyle = '#4e361e'; ctx.lineWidth = 2; ctx.stroke();
+        continue;
+      }
+      ctx.fillStyle = '#6b4a2b';
+      ctx.fillRect(n.x - 5, n.y - 4, 10, 20);
+      ctx.fillStyle = '#2e6b2f';
+      ctx.beginPath(); ctx.arc(n.x, n.y - 10, 22, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#3b8039';
+      ctx.beginPath(); ctx.arc(n.x - 8, n.y - 16, 14, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#4d9a46';
+      ctx.beginPath(); ctx.arc(n.x + 8, n.y - 14, 12, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#63b25a';
+      ctx.beginPath(); ctx.arc(n.x - 2, n.y - 22, 8, 0, TAU); ctx.fill();
+    } else if (n.type === 'rock') {
+      if (n.dead) {
+        ctx.fillStyle = '#6f7a84';
+        ctx.beginPath(); ctx.arc(n.x, n.y, 6, 0, TAU); ctx.fill();
+        continue;
+      }
+      ctx.fillStyle = '#8d99a6';
+      ctx.beginPath();
+      ctx.moveTo(n.x + n.pts[0][0], n.y + n.pts[0][1]);
+      for (let i = 1; i < n.pts.length; i++) ctx.lineTo(n.x + n.pts[i][0], n.y + n.pts[i][1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#5f6a74';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
+      ctx.beginPath();
+      ctx.moveTo(n.x + n.pts[0][0] * 0.55 - 2, n.y + n.pts[0][1] * 0.55 - 4);
+      for (let i = 1; i < n.pts.length; i++) ctx.lineTo(n.x + n.pts[i][0] * 0.55 - 2, n.y + n.pts[i][1] * 0.55 - 4);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#2f7a35';
+      ctx.beginPath(); ctx.arc(n.x - 6, n.y - 2, 9, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(n.x + 6, n.y - 2, 9, 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(n.x, n.y - 6, 10, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#3f9440';
+      ctx.beginPath(); ctx.arc(n.x, n.y - 4, 7, 0, TAU); ctx.fill();
+      if (n.ready) {
+        ctx.fillStyle = '#d63031';
+        for (let i = 0; i < 5; i++) {
+          const a = n.seed + i * 1.256;
+          ctx.beginPath();
+          ctx.arc(n.x + Math.cos(a) * 9, n.y - 3 + Math.sin(a) * 6, 2.4, 0, TAU);
+          ctx.fill();
         }
-        trees = trees.filter(t => t.hp > 0);
+      }
+    }
+  }
+}
 
-        // Check hits on rocks
-        for (let r of rocks) {
-            let dist = Math.hypot(r.x - player.x, r.y - player.y);
-            if (dist < player.radius + r.radius + 15) {
-                r.hp -= 25;
-                playSound('chop');
-                for (let i = 0; i < 6; i++) addParticle(r.x, r.y, '#adb5bd', 3, 3, 20);
-                addFloatingText(r.x, r.y - 15, '-25', '#ced4da');
-                if (r.hp <= 0) {
-                    player.stone += 12;
-                    addFloatingText(r.x, r.y - 30, '+12 Stone', '#51cf66');
-                }
-            }
-        }
-        rocks = rocks.filter(r => r.hp > 0);
+function drawBuildings() {
+  for (const b of buildings) {
+    if (!inView(b.x, b.y, 50)) continue;
+    const x = b.gx * GRID, y = b.gy * GRID;
+    if (b.bi === 0) {
+      ctx.fillStyle = '#8a6238';
+      ctx.fillRect(x + 2, y + 2, GRID - 4, GRID - 4);
+      ctx.strokeStyle = '#5e4225';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 2, y + 2, GRID - 4, GRID - 4);
+      ctx.beginPath();
+      ctx.moveTo(x + 2, y + 14); ctx.lineTo(x + GRID - 2, y + 14);
+      ctx.moveTo(x + 2, y + 26); ctx.lineTo(x + GRID - 2, y + 26);
+      ctx.stroke();
+    } else if (b.bi === 1) {
+      ctx.fillStyle = '#7d8894';
+      ctx.fillRect(x + 2, y + 2, GRID - 4, GRID - 4);
+      ctx.fillStyle = '#98a4ae';
+      ctx.fillRect(x + 5, y + 5, GRID - 10, 6);
+      ctx.strokeStyle = '#4f5860';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 2, y + 2, GRID - 4, GRID - 4);
+      ctx.beginPath();
+      ctx.moveTo(x + 2, y + 20); ctx.lineTo(x + GRID - 2, y + 20);
+      ctx.moveTo(x + GRID / 2, y + 20); ctx.lineTo(x + GRID / 2, y + GRID - 2);
+      ctx.stroke();
+    } else if (b.bi === 2) {
+      ctx.fillStyle = '#3a3f44';
+      ctx.fillRect(x + 4, y + 4, GRID - 8, GRID - 8);
+      ctx.fillStyle = '#b8c2ca';
+      ctx.strokeStyle = '#6d767e';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < 4; i++) {
+        const bx = x + 12 + (i % 2) * 16, by = y + 12 + Math.floor(i / 2) * 16;
+        ctx.beginPath();
+        ctx.moveTo(bx - 6, by + 6);
+        ctx.lineTo(bx, by - 8);
+        ctx.lineTo(bx + 6, by + 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else if (b.bi === 3) {
+      ctx.fillStyle = '#5c5f63';
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * TAU;
+        ctx.beginPath();
+        ctx.arc(b.x + Math.cos(a) * 14, b.y + Math.sin(a) * 14, 4, 0, TAU);
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#6b4a2b';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(b.x - 9, b.y + 5); ctx.lineTo(b.x + 9, b.y - 5);
+      ctx.moveTo(b.x - 9, b.y - 5); ctx.lineTo(b.x + 9, b.y + 5);
+      ctx.stroke();
+      const fl = Math.sin(animT * 12 + b.gx * 3) * 2;
+      ctx.fillStyle = '#f39c12';
+      ctx.beginPath();
+      ctx.moveTo(b.x - 7, b.y - 2);
+      ctx.quadraticCurveTo(b.x - 4, b.y - 16 - fl, b.x, b.y - 22 - fl);
+      ctx.quadraticCurveTo(b.x + 4, b.y - 14 - fl, b.x + 7, b.y - 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fdebd0';
+      ctx.beginPath();
+      ctx.moveTo(b.x - 3, b.y - 2);
+      ctx.quadraticCurveTo(b.x, b.y - 10 - fl, b.x + 3, b.y - 2);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#4a545e';
+      ctx.beginPath(); ctx.arc(b.x, b.y, 15, 0, TAU); ctx.fill();
+      ctx.strokeStyle = '#2d343b';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.angle);
+      ctx.fillStyle = '#39424b';
+      ctx.fillRect(4, -3, 18, 6);
+      if (b.flash > 0) {
+        ctx.fillStyle = '#ffe08a';
+        ctx.beginPath();
+        ctx.arc(24, 0, 7 + Math.random() * 4, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+      ctx.fillStyle = '#6d7883';
+      ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, TAU); ctx.fill();
+    }
+    if (b.hp < b.maxHp) hpBar(b.x, y - 8, 30, 4, b.hp / b.maxHp);
+  }
+}
 
-        // Check hits on enemies
+function drawEnemies() {
+  for (const e of enemies) {
+    if (!inView(e.x, e.y, 40)) continue;
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.beginPath();
+    ctx.ellipse(e.x, e.y + e.r * 0.8, e.r * 0.9, e.r * 0.4, 0, 0, TAU);
+    ctx.fill();
+    const a = Math.atan2(player.y - e.y, player.x - e.x);
+    const px = Math.cos(a), py = Math.sin(a);
+    ctx.fillStyle = e.color;
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (e.flash > 0) {
+      ctx.fillStyle = 'rgba(255,255,255,' + Math.min(1, e.flash * 6) + ')';
+      ctx.beginPath(); ctx.arc(e.x, e.y, e.r, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = e.type === 'brute' ? '#ff9f43' : '#ffe9e9';
+    const er = e.r * 0.5;
+    ctx.beginPath(); ctx.arc(e.x + px * er - py * 5, e.y + py * er + px * 5, 2.5, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(e.x + px * er + py * 5, e.y + py * er - px * 5, 2.5, 0, TAU); ctx.fill();
+    if (e.hp < e.maxHp) hpBar(e.x, e.y - e.r - 8, e.r * 2, 4, e.hp / e.maxHp);
+  }
+}
+
+function drawPlayer() {
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath();
+  ctx.ellipse(player.x, player.y + 11, 11, 5, 0, 0, TAU);
+  ctx.fill();
+  if (swing > 0) {
+    const pr = 1 - swing / 0.22;
+    const a0 = player.face - 1.0, a1 = a0 + pr * 2.0;
+    ctx.fillStyle = 'rgba(255,250,230,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(player.x, player.y);
+    ctx.arc(player.x, player.y, 58, a0, a1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,250,230,0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, 58, a1 - 0.18, a1);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#e0aa6e';
+  ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#7c5a33';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  const ha = player.face + (swing > 0 ? (1 - swing / 0.22) * 2.0 - 1.0 : 0.4);
+  const hx = player.x + Math.cos(ha) * 26, hy = player.y + Math.sin(ha) * 26;
+  ctx.strokeStyle = '#6b4a2b';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(player.x + Math.cos(ha) * 8, player.y + Math.sin(ha) * 8);
+  ctx.lineTo(hx, hy);
+  ctx.stroke();
+  ctx.strokeStyle = '#9aa4ad';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(hx - Math.sin(ha) * 6, hy + Math.cos(ha) * 6);
+  ctx.lineTo(hx + Math.cos(ha) * 7 - Math.sin(ha) * 6, hy + Math.sin(ha) * 7 + Math.cos(ha) * 6);
+  ctx.stroke();
+}
+
+function drawBullets() {
+  ctx.strokeStyle = '#ffd35a';
+  ctx.lineWidth = 2;
+  for (const bl of bullets) {
+    ctx.beginPath();
+    ctx.moveTo(bl.x - bl.vx * 0.015, bl.y - bl.vy * 0.015);
+    ctx.lineTo(bl.x, bl.y);
+    ctx.stroke();
+  }
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha = clamp(p.life / 0.7, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.sz, 0, TAU);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFloaties() {
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 13px monospace';
+  for (const f of floaties) {
+    ctx.globalAlpha = clamp(f.t * 2, 0, 1);
+    ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+    ctx.lineWidth = 3;
+    ctx.strokeText(f.txt, f.x, f.y);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.txt, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function darkness() {
+  const t = dayTime / DAY_LENGTH;
+  return clamp(smooth(0.45, 0.56, t) - smooth(0.93, 1.0, t), 0, 1);
+}
+
+function drawDarkness() {
+  const d = darkness();
+  if (d <= 0.01) return;
+  lctx.globalCompositeOperation = 'source-over';
+  lctx.clearRect(0, 0, VIEW_W, VIEW_H);
+  lctx.fillStyle = 'rgba(8,10,30,' + (0.78 * d) + ')';
+  lctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  lctx.globalCompositeOperation = 'destination-out';
+  const lights = [{ x: player.x - cam.x, y: player.y - cam.y, r: 130 }];
+  for (const b of buildings) {
+    if (b.bi === 3 && inView(b.x, b.y, 200)) {
+      lights.push({ x: b.x - cam.x, y: b.y - cam.y, r: 180 + Math.sin(animT * 8 + b.gx) * 6 });
+    }
+  }
+  for (const L of lights) {
+    const g = lctx.createRadialGradient(L.x, L.y, L.r * 0.15, L.x, L.y, L.r);
+    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    lctx.fillStyle = g;
+    lctx.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2);
+  }
+  ctx.drawImage(lightCv, 0, 0);
+  ctx.globalCompositeOperation = 'lighter';
+  for (const b of buildings) {
+    if (b.bi === 3 && inView(b.x, b.y, 200)) {
+      const x = b.x - cam.x, y = b.y - cam.y;
+      const g = ctx.createRadialGradient(x, y, 10, x, y, 170);
+      g.addColorStop(0, 'rgba(255,150,50,' + (0.22 * d) + ')');
+      g.addColorStop(1, 'rgba(255,150,50,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x - 170, y - 170, 340, 340);
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawSky() {
+  const d = darkness();
+  if (d <= 0.02) return;
+  for (const s of stars) {
+    const a = d * (0.45 + 0.55 * Math.abs(Math.sin(animT * 1.5 + s.p)));
+    ctx.globalAlpha = a;
+    ctx.fillStyle = '#e8f0ff';
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  }
+  ctx.globalAlpha = d;
+  ctx.fillStyle = '#f4f1de';
+  ctx.beginPath();
+  ctx.arc(VIEW_W - 170, 110, 34, 0, TAU);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(200,205,225,0.35)';
+  ctx.beginPath(); ctx.arc(VIEW_W - 182, 100, 8, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(VIEW_W - 158, 122, 6, 0, TAU); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function hpBar(x, y, w, h, f) {
+  f = clamp(f, 0, 1);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(x - w / 2 - 1, y - 1, w + 2, h + 2);
+  ctx.fillStyle = f > 0.5 ? '#6ecb63' : f > 0.25 ? '#f1c40f' : '#e74c3c';
+  ctx.fillRect(x - w / 2, y, w * f, h);
+}
+
+function statBar(x, y, w, h, f, color, label, text) {
+  ctx.fillStyle = 'rgba(10,14,10,0.65)';
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color;
+  ctx.fillRect(x + 2, y + 2, (w - 4) * clamp(f, 0, 1), h - 4);
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  ctx.font = 'bold 10px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(label, x + 8, y + h / 2 + 4);
+  ctx.textAlign = 'right';
+  ctx.fillText(text, x + w - 8, y + h / 2 + 4);
+}
+
+function phaseName() {
+  const t = dayTime / DAY_LENGTH;
+  if (t < 0.08) return 'Morning';
+  if (t < 0.45) return 'Day';
+  if (t < 0.55) return 'Dusk';
+  if (t < 0.93) return 'Night';
+  return 'Dawn';
+}
+
+function drawHUD() {
+  const t = dayTime / DAY_LENGTH;
+  statBar(20, 20, 210, 18, player.hp / player.maxHp, '#e74c3c', 'HP', Math.ceil(player.hp) + '/' + player.maxHp);
+  statBar(20, 44, 210, 13, player.stamina / 100, '#f1c40f', 'Stamina', Math.ceil(player.stamina) + '/100');
+  statBar(20, 63, 210, 13, player.hunger / 100, '#e67e22', 'Hunger', Math.ceil(player.hunger) + '/100');
+
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillText('DAY ' + day, VIEW_W / 2 + 1, 31);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('DAY ' + day, VIEW_W / 2, 30);
+  ctx.font = '13px monospace';
+  const ph = phaseName();
+  ctx.fillStyle = ph === 'Night' ? '#ff8a7a' : ph === 'Dusk' ? '#f5b041' : '#d5e8d5';
+  ctx.fillText(ph, VIEW_W / 2, 48);
+  ctx.font = 'bold 14px monospace';
+  ctx.fillStyle = '#ffd35a';
+  ctx.fillText('SCORE ' + (nightsSurvived * 100 + kills * 10), VIEW_W / 2, 68);
+  if (t >= 0.55 && t < 0.93) {
+    ctx.font = 'bold 13px monospace';
+    ctx.fillStyle = '#ff5a4e';
+    ctx.fillText('Enemies: ' + enemies.length, VIEW_W / 2, 88);
+  }
+
+  const ix = VIEW_W - 130, iy = 24;
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(ix - 12, iy - 14, 128, 76);
+  ctx.fillStyle = '#8a6238';
+  ctx.fillRect(ix, iy - 6, 14, 10);
+  ctx.fillStyle = '#a5794e';
+  ctx.fillRect(ix, iy - 3, 14, 3);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(player.wood), ix + 24, iy + 4);
+  ctx.fillStyle = '#8d99a6';
+  ctx.beginPath();
+  ctx.moveTo(ix + 7, iy + 14); ctx.lineTo(ix + 14, iy + 20); ctx.lineTo(ix + 4, iy + 26); ctx.lineTo(ix, iy + 18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(player.stone), ix + 24, iy + 26);
+  ctx.fillStyle = '#d63031';
+  ctx.beginPath(); ctx.arc(ix + 7, iy + 40, 6, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#2f7a35';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(ix + 7, iy + 34); ctx.lineTo(ix + 10, iy + 30); ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(String(player.food), ix + 24, iy + 46);
+
+  const slotW = 132, slotH = 56, gap = 8;
+  const total = 5 * slotW + 4 * gap;
+  const sx = VIEW_W / 2 - total / 2, sy = VIEW_H - 74;
+  for (let i = 0; i < 5; i++) {
+    const x = sx + i * (slotW + gap);
+    const def = BUILDS[i];
+    const afford = canAfford(def.cost);
+    ctx.globalAlpha = afford ? 1 : 0.55;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(x, sy, slotW, slotH);
+    ctx.strokeStyle = i === selectedBuild ? '#ffd35a' : 'rgba(255,255,255,0.25)';
+    ctx.lineWidth = i === selectedBuild ? 3 : 1;
+    ctx.strokeRect(x + 1, sy + 1, slotW - 2, slotH - 2);
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('[' + (i + 1) + '] ' + def.name, x + slotW / 2, sy + 17);
+    ctx.font = '11px monospace';
+    ctx.fillStyle = afford ? '#c9e4c9' : '#ff8a7a';
+    ctx.fillText(costStr(def.cost), x + slotW / 2, sy + 36);
+    ctx.globalAlpha = 1;
+  }
+
+  const S = 150, mx = VIEW_W - S - 15, my = VIEW_H - S - 15, sc = S / WORLD;
+  ctx.fillStyle = 'rgba(8,12,10,0.72)';
+  ctx.fillRect(mx, my, S, S);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(mx + 0.5, my + 0.5, S, S);
+  for (const n of nodes) {
+    if (n.dead) continue;
+    ctx.fillStyle = n.type === 'tree' ? '#2e6b2f' : n.type === 'rock' ? '#7d8894' : '#e84393';
+    ctx.fillRect(mx + n.x * sc - 1, my + n.y * sc - 1, 2, 2);
+  }
+  for (const b of buildings) {
+    ctx.fillStyle = b.bi === 3 ? '#f39c12' : b.bi === 4 ? '#f1c40f' : '#cfd8dc';
+    ctx.fillRect(mx + b.x * sc - 1.5, my + b.y * sc - 1.5, 3, 3);
+  }
+  ctx.fillStyle = '#e74c3c';
+  for (const e of enemies) {
+    ctx.beginPath();
+    ctx.arc(mx + e.x * sc, my + e.y * sc, 2, 0, TAU);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(mx + player.x * sc, my + player.y * sc, 2.5, 0, TAU);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.strokeRect(mx + cam.x * sc, my + cam.y * sc, VIEW_W * sc, VIEW_H * sc);
+}
+
+function drawBanner() {
+  if (bannerT <= 0) return;
+  const a = clamp((4 - bannerT) / 0.35, 0, 1) * clamp(bannerT / 0.6, 0, 1);
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 46px monospace';
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = 7;
+  ctx.strokeText(bannerMain, VIEW_W / 2, 190);
+  ctx.fillStyle = bannerMain === 'DAWN' ? '#ffd35a' : '#ff5a4e';
+  ctx.fillText(bannerMain, VIEW_W / 2, 190);
+  ctx.font = '16px monospace';
+  ctx.lineWidth = 4;
+  ctx.strokeText(bannerSub, VIEW_W / 2, 222);
+  ctx.fillStyle = '#eeeeee';
+  ctx.fillText(bannerSub, VIEW_W / 2, 222);
+  ctx.restore();
+}
+
+function drawHurtVignette() {
+  const a = clamp(hurtFlash, 0, 0.6);
+  const g = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.3, VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.75);
+  g.addColorStop(0, 'rgba(200,20,20,0)');
+  g.addColorStop(1, 'rgba(200,20,20,' + a + ')');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+}
+
+function drawStart() {
+  const g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  g.addColorStop(0, '#0a130c');
+  g.addColorStop(0.6, '#12281a');
+  g.addColorStop(1, '#0a130c');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  for (const s of stars) {
+    ctx.globalAlpha = 0.3 + 0.7 * Math.abs(Math.sin(animT * 1.5 + s.p));
+    ctx.fillStyle = '#e8f0ff';
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 84px monospace';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillText('OUTLAST', VIEW_W / 2 + 4, 250 + 4);
+  ctx.fillStyle = '#ffd35a';
+  ctx.fillText('OUTLAST', VIEW_W / 2, 250);
+  ctx.font = '18px monospace';
+  ctx.fillStyle = '#cfe6cf';
+  ctx.fillText('Gather by day. Build by dusk. Survive the night.', VIEW_W / 2, 300);
+  ctx.font = '14px monospace';
+  ctx.fillStyle = '#9fc39f';
+  const lines = [
+    'WASD — Move      Shift — Sprint      Mouse — Aim',
+    'Click / Space — Attack      F — Eat food',
+    '1-5 — Select building      Right-click — Place',
+    'Walls block. Spikes stab. Campfires heal & cook. Turrets shoot.',
+    'Survive the night waves: zombies, runners, brutes.'
+  ];
+  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], VIEW_W / 2, 350 + i * 22);
+  const hov = inRect(mouse.x, mouse.y, START_BTN);
+  ctx.fillStyle = hov ? '#3c9d44' : '#2e7d32';
+  ctx.fillRect(START_BTN.x, START_BTN.y, START_BTN.w, START_BTN.h);
+  ctx.strokeStyle = '#a5d6a7';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(START_BTN.x + 1, START_BTN.y + 1, START_BTN.w - 2, START_BTN.h - 2);
+  ctx.font = 'bold 22px monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('START GAME', VIEW_W / 2, START_BTN.y + 37);
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(20,4,4,0.78)';
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 64px monospace';
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillText('YOU DIED', VIEW_W / 2 + 3, 280 + 3);
+  ctx.fillStyle = '#e74c3c';
+  ctx.fillText('YOU DIED', VIEW_W / 2, 280);
+  ctx.font = '20px monospace';
+  ctx.fillStyle = '#dddddd';
+  ctx.fillText('Survived: ' + nightsSurvived + ' Night' + (nightsSurvived === 1 ? '' : 's'), VIEW_W / 2, 340);
+  ctx.fillText('Enemies Slain: ' + kills, VIEW_W / 2, 370);
+  ctx.font = 'bold 30px monospace';
+  ctx.fillStyle = '#ffd35a';
+  ctx.fillText('Score: ' + score, VIEW_W / 2, 425);
+  const hov = inRect(mouse.x, mouse.y, RESTART_BTN);
+  ctx.fillStyle = hov ? '#a93226' : '#7b241c';
+  ctx.fillRect(RESTART_BTN.x, RESTART_BTN.y, RESTART_BTN.w, RESTART_BTN.h);
+  ctx.strokeStyle = '#f5b7b1';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(RESTART_BTN.x + 1, RESTART_BTN.y + 1, RESTART_BTN.w - 2, RESTART_BTN.h - 2);
+  ctx.font = 'bold 20px monospace';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('SURVIVE AGAIN', VIEW_W / 2, RESTART_BTN.y + 37);
+}
+
+function render() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+  let ox = 0, oy = 0;
+  if (shake.t > 0) {
+    const m = shake.mag * (shake.t / 0.3);
+    ox = rand(-m, m);
+    oy = rand(-m, m);
+  }
+  ctx.save();
+  ctx.translate(-Math.round(cam.x + ox), -Math.round(cam.y + oy));
+  drawGrass();
+  drawNodes();
+  drawBuildings();
+  drawEnemies();
+  drawPlayer();
+  drawBullets();
+  drawParticles();
+  drawFloaties();
+  ctx.restore();
+  drawDarkness();
+  drawSky();
+  drawHUD();
+  drawBanner();
+  if (hurtFlash > 0) drawHurtVignette();
+  if (gameState === 'start') drawStart();
+  if (gameState === 'gameover') drawGameOver();
+}
+
+function updateMousePos(e) {
+  const r = canvas.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * (VIEW_W / r.width);
+  mouse.y = (e.clientY - r.top) * (VIEW_H / r.height);
+}
+
+canvas.addEventListener('mousemove', updateMousePos);
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('mousedown', e => {
+  e.preventDefault();
+  updateMousePos(e);
+  if (gameState === 'start') {
+    if (inRect(mouse.x, mouse.y, START_BTN)) gameState = 'playing';
+    return;
+  }
+  if (gameState === 'gameover') {
+    if (inRect(mouse.x, mouse.y, RESTART_BTN)) { init(); gameState = 'playing'; }
+    return;
+  }
+  if (e.button === 0) mouse.down = true;
+  else if (e.button === 2) placeBuilding();
+});
+window.addEventListener('mouseup', () => { mouse.down = false; });
+
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
+  if (gameState === 'start' && (k === 'enter' || k === ' ')) { gameState = 'playing'; return; }
+  if (gameState === 'gameover' && (k === 'enter' || k === ' ')) { init(); gameState = 'playing'; return; }
+  if (gameState !== 'playing') return;
+  if (k >= '1' && k <= '5') selectedBuild = +k - 1;
+  else if (k === 'f' && !e.repeat) eat();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('blur', () => { keys = {}; mouse.down = false; });
+
+init();
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  timeElapsed++;
+  if (!window.__dbg) {
+    window.__dbg = {
+      give() { player.wood += 200; player.stone += 100; player.food += 20; },
+      setDay(v) { dayTime = v; },
+      threats() {
+        if (typeof spawnWave === 'function') spawnWave();
         for (let e of enemies) {
-            let dist = Math.hypot(e.x - player.x, e.y - player.y);
-            let angleToEnemy = Math.atan2(e.y - player.y, e.x - player.x);
-            let angleDiff = Math.abs(player.attackAngle - angleToEnemy);
-            if (angleDiff > Math.PI) angleDiff = Math.PI * 2 - angleDiff;
-
-            if (dist < player.radius + e.radius + 35 && angleDiff < 1.2) {
-                e.hp -= 40;
-                e.vx += Math.cos(angleToEnemy) * 6;
-                e.vy += Math.sin(angleToEnemy) * 6;
-                playSound('hit');
-                for (let i = 0; i < 8; i++) addParticle(e.x, e.y, '#ff4d4d', 4, 4, 25);
-                addFloatingText(e.x, e.y - 20, '-40', '#ff6b6b');
-            }
+          const a = Math.random() * 6.28, d = 150 + Math.random() * 100;
+          e.x = player.x + Math.cos(a) * d;
+          e.y = player.y + Math.sin(a) * d;
         }
-    }
-
-    // Spawn Enemy Waves
-    function spawnWave() {
-        let count = 4 + dayNumber * 4;
-        for (let i = 0; i < count; i++) {
-            // Spawn along map edges
-            let edge = Math.floor(Math.random() * 4);
-            let ex, ey;
-            if (edge === 0) { ex = Math.random() * MAP_SIZE; ey = 50; }
-            else if (edge === 1) { ex = Math.random() * MAP_SIZE; ey = MAP_SIZE - 50; }
-            else if (edge === 2) { ex = 50; ey = Math.random() * MAP_SIZE; }
-            else { ex = MAP_SIZE - 50; ey = Math.random() * MAP_SIZE; }
-
-            let typeRand = Math.random();
-            let type = 'crawler';
-            let hp = 40;
-            let speed = 2.2;
-            let radius = 14;
-            let color = '#e03131';
-
-            if (dayNumber >= 2 && typeRand > 0.5) {
-                type = 'spitter';
-                hp = 30;
-                speed = 1.6;
-                radius = 13;
-                color = '#ae3ec9';
-            }
-            if (dayNumber >= 3 && typeRand > 0.85) {
-                type = 'brute';
-                hp = 120;
-                speed = 1.1;
-                radius = 22;
-                color = '#343a40';
-            }
-
-            enemies.push({
-                x: ex,
-                y: ey,
-                type: type,
-                hp: hp,
-                maxHp: hp,
-                speed: speed,
-                radius: radius,
-                color: color,
-                vx: 0,
-                vy: 0,
-                attackCooldown: 0,
-                shootCooldown: 0
-            });
-        }
-
-        waveText = 'Night ' + dayNumber + ' - Monsters Approach!';
-        waveAnnounceTimer = 180; // frames (~3 sec)
-    }
-
-    // Game Update Loop
-    function update() {
-        if (gameState !== 'PLAYING') return;
-
-        timeElapsed++;
-
-        if (!window.__dbg) {
-            window.__dbg = {
-                give() {
-                    player.wood += 200;
-                    player.stone += 100;
-                    player.food += 20;
-                },
-                setDay(v) {
-                    dayTime = v;
-                },
-                threats() {
-                    if (typeof spawnWave === 'function') spawnWave();
-                    for (let e of enemies) {
-                        const angle = Math.random() * Math.PI * 2;
-                        const dist = 150 + Math.random() * 100;
-                        e.x = player.x + Math.cos(angle) * dist;
-                        e.y = player.y + Math.sin(angle) * dist;
-                    }
-                },
-                buildBase() {
-                    const cx = Math.round(player.x / GRID_SIZE) * GRID_SIZE;
-                    const cy = Math.round(player.y / GRID_SIZE) * GRID_SIZE;
-                    const r = 5;
-                    for (let gx = -r; gx <= r; gx++) {
-                        for (let gy = -r; gy <= r; gy++) {
-                            if (Math.abs(gx) !== r && Math.abs(gy) !== r) continue;
-                            if ((gx === 0 && gy === -r) || (gx === 0 && gy === r)) continue;
-                            walls.push({ x: cx + gx * GRID_SIZE, y: cy + gy * GRID_SIZE, type: 'wood', hp: 100, maxHp: 100, size: GRID_SIZE });
-                        }
-                    }
-                    walls.push({ x: cx, y: cy - r * GRID_SIZE, type: 'stone', hp: 300, maxHp: 300, size: GRID_SIZE });
-                    walls.push({ x: cx, y: cy + r * GRID_SIZE, type: 'stone', hp: 300, maxHp: 300, size: GRID_SIZE });
-                    spikes.push({ x: cx - 2 * GRID_SIZE, y: cy, damage: 25, size: GRID_SIZE });
-                    spikes.push({ x: cx + 2 * GRID_SIZE, y: cy, damage: 25, size: GRID_SIZE });
-                    campfires.push({ x: cx, y: cy, radius: 120, fuel: 100 });
-                }
-            };
-        }
-
-        updateMouseWorldCoords();
-
-        // Day / Night Cycle (Full day ~333 seconds at 0.0003 per frame)
-        dayTime += 0.0003;
-        if (dayTime >= 1) {
-            dayTime = 0;
-            dayNumber++;
-            spawnWave();
-        }
-
-        isNight = (dayTime >= 0.75 || dayTime < 0.15);
-
-        // Stamina and Hunger
-        if (keys['ShiftLeft'] || keys['ShiftRight']) {
-            if (player.stamina > 0 && (keys['KeyW'] || keys['KeyA'] || keys['KeyS'] || keys['KeyD'])) {
-                player.speed = 5.5;
-                player.stamina = Math.max(0, player.stamina - 0.6);
-            } else {
-                player.speed = 3.5;
-            }
-        } else {
-            player.speed = 3.5;
-            if (player.stamina < player.maxStamina) {
-                player.stamina = Math.min(player.maxStamina, player.stamina + 0.4);
-            }
-        }
-
-        // Hunger drain
-        if (timeElapsed % 300 === 0) {
-            player.hunger = Math.max(0, player.hunger - 1);
-            if (player.hunger <= 0) {
-                player.hp = Math.max(0, player.hp - 5);
-                playSound('hurt');
-                addFloatingText(player.x, player.y - 25, 'Starving!', '#ff6b6b');
-            }
-        }
-
-        // Player Movement
-        let dx = 0;
-        let dy = 0;
-        if (keys['KeyW'] || keys['ArrowUp']) dy -= 1;
-        if (keys['KeyS'] || keys['ArrowDown']) dy += 1;
-        if (keys['KeyA'] || keys['ArrowLeft']) dx -= 1;
-        if (keys['KeyD'] || keys['ArrowRight']) dx += 1;
-
-        if (dx !== 0 && dy !== 0) {
-            dx *= 0.7071;
-            dy *= 0.7071;
-        }
-
-        player.vx = dx * player.speed;
-        player.vy = dy * player.speed;
-
-        player.x += player.vx;
-        player.y += player.vy;
-
-        // Map boundaries
-        player.x = Math.max(player.radius, Math.min(MAP_SIZE - player.radius, player.x));
-        player.y = Math.max(player.radius, Math.min(MAP_SIZE - player.radius, player.y));
-
-        // Attack & Build actions
-        if (player.attackCooldown > 0) player.attackCooldown--;
-        if (player.isAttacking) {
-            player.attackDuration--;
-            if (player.attackDuration <= 0) player.isAttacking = false;
-        }
-
-        if (mouse.down) {
-            playerAttack();
-        }
-        if (mouse.rightDown) {
-            mouse.rightDown = false; // trigger once per click
-            tryBuild();
-        }
-
-        // Berry Bush Respawn & Harvest
-        for (let b of berries) {
-            if (b.harvested) {
-                b.respawnTimer++;
-                if (b.respawnTimer > 900) { // ~15 seconds
-                    b.harvested = false;
-                    b.respawnTimer = 0;
-                }
-            } else {
-                let dist = Math.hypot(b.x - player.x, b.y - player.y);
-                if (dist < player.radius + b.radius + 10) {
-                    b.harvested = true;
-                    player.food += 3;
-                    playSound('eat');
-                    addFloatingText(b.x, b.y - 20, '+3 Berries', '#51cf66');
-                }
-            }
-        }
-
-        // Campfire regeneration
-        for (let cf of campfires) {
-            let dist = Math.hypot(cf.x - player.x, cf.y - player.y);
-            if (dist < cf.radius) {
-                if (timeElapsed % 60 === 0 && player.hp < player.maxHp) {
-                    player.hp = Math.min(player.maxHp, player.hp + 2);
-                }
-            }
-        }
-
-        // Enemy AI & Updates
-        for (let e of enemies) {
-            let targetX = player.x;
-            let targetY = player.y;
-
-            // Check campfire repulsion for crawlers
-            if (e.type === 'crawler') {
-                for (let cf of campfires) {
-                    let cDist = Math.hypot(cf.x - e.x, cf.y - e.y);
-                    if (cDist < cf.radius) {
-                        let angleFromFire = Math.atan2(e.y - cf.y, e.x - cf.x);
-                        targetX = e.x + Math.cos(angleFromFire) * 120;
-                        targetY = e.y + Math.sin(angleFromFire) * 120;
-                    }
-                }
-            }
-
-            let angle = Math.atan2(targetY - e.y, targetX - e.x);
-            e.vx = Math.cos(angle) * e.speed;
-            e.vy = Math.sin(angle) * e.speed;
-
-            e.x += e.vx;
-            e.y += e.vy;
-
-            // Wall collision & unstick / attacks
-            for (let w of walls) {
-                let wCenterX = w.x;
-                let wCenterY = w.y;
-                if (checkCircleCollision(e.x, e.y, e.radius, wCenterX, wCenterY, w.size / 2)) {
-                    e.x -= e.vx;
-                    e.y -= e.vy;
-
-                    e.attackCooldown = (e.attackCooldown || 0) + 1;
-                    if (e.attackCooldown > 40) {
-                        e.attackCooldown = 0;
-                        w.hp -= (e.type === 'brute' ? 35 : 15);
-                        playSound('hit');
-                        for (let i = 0; i < 4; i++) addParticle(wCenterX, wCenterY, '#8b5a2b', 2, 3, 20);
-                        if (w.hp <= 0) {
-                            addFloatingText(w.x, w.y, 'Wall Destroyed!', '#ff6b6b');
-                        }
-                    }
-                }
-            }
-
-            // Spike collision on enemies
-            for (let s of spikes) {
-                if (checkCircleCollision(e.x, e.y, e.radius, s.x, s.y, s.size / 2)) {
-                    e.hp -= 0.5; // continuous damage on spikes
-                    if (timeElapsed % 30 === 0) {
-                        for (let i = 0; i < 3; i++) addParticle(e.x, e.y, '#e03131', 2, 2, 15);
-                    }
-                }
-            }
-
-            // Spitter attack (ranged)
-            if (e.type === 'spitter') {
-                let pDist = Math.hypot(player.x - e.x, player.y - e.y);
-                if (pDist < 250) {
-                    e.shootCooldown = (e.shootCooldown || 0) + 1;
-                    if (e.shootCooldown > 120) {
-                        e.shootCooldown = 0;
-                        let sAngle = Math.atan2(player.y - e.y, player.x - e.x);
-                        enemyProjectiles.push({
-                            x: e.x,
-                            y: e.y,
-                            vx: Math.cos(sAngle) * 4,
-                            vy: Math.sin(sAngle) * 4,
-                            radius: 5,
-                            dead: false
-                        });
-                        playSound('swing');
-                    }
-                }
-            }
-
-            // Player collision with enemy
-            if (checkCircleCollision(player.x, player.y, player.radius, e.x, e.y, e.radius)) {
-                if (player.invincibleTimer <= 0) {
-                    player.hp -= (e.type === 'brute' ? 25 : 12);
-                    player.invincibleTimer = 45;
-                    playSound('hurt');
-                    score = Math.max(0, score - 5);
-                    addFloatingText(player.x, player.y - 20, '-HP', '#ff6b6b');
-                }
-            }
-        }
-
-        // Clean destroyed walls
-        walls = walls.filter(w => w.hp > 0);
-        enemies = enemies.filter(e => {
-            if (e.hp <= 0) {
-                score += (e.type === 'brute' ? 30 : 10);
-                for (let i = 0; i < 12; i++) addParticle(e.x, e.y, e.color, 4, 4, 30);
-                addFloatingText(e.x, e.y - 20, '+Score', '#ffcc00');
-                return false;
-            }
-            return true;
-        });
-
-        // Update Enemy Projectiles
-        for (let p of enemyProjectiles) {
-            p.x += p.vx;
-            p.y += p.vy;
-            if (checkCircleCollision(p.x, p.y, p.radius, player.x, player.y, player.radius)) {
-                if (player.invincibleTimer <= 0) {
-                    player.hp -= 15;
-                    player.invincibleTimer = 45;
-                    playSound('hurt');
-                    addFloatingText(player.x, player.y - 20, '-15 Acid', '#ff6b6b');
-                }
-                p.dead = true;
-            }
-        }
-        enemyProjectiles = enemyProjectiles.filter(p => !p.dead && p.x > 0 && p.x < MAP_SIZE && p.y > 0 && p.y < MAP_SIZE);
-
-        if (player.invincibleTimer > 0) player.invincibleTimer--;
-
-        // Check Game Over
-        if (player.hp <= 0) {
-            gameState = 'GAMEOVER';
-        }
-
-        // Update Particles
-        for (let pt of particles) {
-            pt.x += pt.vx;
-            pt.y += pt.vy;
-            pt.life--;
-        }
-        particles = particles.filter(pt => pt.life > 0);
-
-        // Update Floating Texts
-        for (let ft of floatingTexts) {
-            ft.y -= 0.8;
-            ft.life--;
-        }
-        floatingTexts = floatingTexts.filter(ft => ft.life > 0);
-
-        // Camera follow player
-        camera.x = player.x - canvas.width / 2;
-        camera.y = player.y - canvas.height / 2;
-
-        // Clamp camera to map bounds
-        camera.x = Math.max(0, Math.min(MAP_SIZE - canvas.width, camera.x));
-        camera.y = Math.max(0, Math.min(MAP_SIZE - canvas.height, camera.y));
-
-        if (waveAnnounceTimer > 0) waveAnnounceTimer--;
-    }
-
-    // Render Game
-    function render() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        if (gameState === 'MENU') {
-            renderMenu();
-            return;
-        }
-
-        ctx.save();
-        ctx.translate(-camera.x, -camera.y);
-
-        // 1. Draw Ground / Grass (subtle two-tone checkerboard patches)
-        const TILE = 80;
-        const startCol = Math.max(0, Math.floor(camera.x / TILE));
-        const startRow = Math.max(0, Math.floor(camera.y / TILE));
-        const endCol = Math.min(Math.ceil(MAP_SIZE / TILE), Math.ceil((camera.x + canvas.width) / TILE));
-        const endRow = Math.min(Math.ceil(MAP_SIZE / TILE), Math.ceil((camera.y + canvas.height) / TILE));
-
-        for (let row = startRow; row < endRow; row++) {
-            for (let col = startCol; col < endCol; col++) {
-                ctx.fillStyle = (row + col) % 2 === 0 ? '#5c763d' : '#556e36';
-                ctx.fillRect(col * TILE, row * TILE, TILE, TILE);
-            }
-        }
-
-        ctx.strokeStyle = '#4e6433';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(50, 50, MAP_SIZE - 100, MAP_SIZE - 100);
-
-        // 2. Draw Berry Bushes (green base with red berry dots)
-        for (let b of berries) {
-            // Ground shadow
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
-            ctx.beginPath();
-            ctx.ellipse(b.x + 2, b.y + 3, b.radius, b.radius * 0.5, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Green bush base
-            ctx.fillStyle = b.harvested ? '#5c7a2e' : '#6b8e23';
-            ctx.beginPath();
-            ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = '#2b3a1a';
-            ctx.stroke();
-
-            if (!b.harvested) {
-                // Lighter foliage top
-                ctx.fillStyle = '#7fb538';
-                ctx.beginPath();
-                ctx.arc(b.x - 3, b.y - 3, b.radius * 0.7, 0, Math.PI * 2);
-                ctx.fill();
-
-                // Red berries
-                ctx.fillStyle = '#e03131';
-                ctx.beginPath();
-                ctx.arc(b.x - 5, b.y - 3, 2.6, 0, Math.PI * 2);
-                ctx.arc(b.x + 4, b.y - 5, 2.6, 0, Math.PI * 2);
-                ctx.arc(b.x + 5, b.y + 3, 2.6, 0, Math.PI * 2);
-                ctx.arc(b.x - 2, b.y + 5, 2.6, 0, Math.PI * 2);
-                ctx.arc(b.x, b.y, 2.6, 0, Math.PI * 2);
-                ctx.fill();
-
-                // Berry highlights
-                ctx.fillStyle = '#ff8787';
-                ctx.beginPath();
-                ctx.arc(b.x - 5.8, b.y - 3.8, 0.9, 0, Math.PI * 2);
-                ctx.arc(b.x + 3.2, b.y - 5.8, 0.9, 0, Math.PI * 2);
-                ctx.arc(b.x + 4.2, b.y + 2.2, 0.9, 0, Math.PI * 2);
-                ctx.fill();
-            }
-        }
-
-        // 3. Draw Rocks (grey polygons with shading)
-        for (let r of rocks) {
-            // Ground shadow
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
-            ctx.beginPath();
-            ctx.ellipse(r.x + 3, r.y + r.radius * 0.4, r.radius, r.radius * 0.5, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Deterministic jagged polygon vertices (stable per rock)
-            const sides = 7;
-            const verts = [];
-            for (let i = 0; i < sides; i++) {
-                const seed = Math.sin(r.x * 12.9898 + r.y * 78.233 + i * 37.719) * 43758.5453;
-                const jitter = seed - Math.floor(seed);
-                const angle = (i / sides) * Math.PI * 2;
-                const rad = r.radius * (0.8 + jitter * 0.35);
-                verts.push([r.x + Math.cos(angle) * rad, r.y + Math.sin(angle) * rad * 0.85]);
-            }
-
-            // Base polygon
-            ctx.beginPath();
-            ctx.moveTo(verts[0][0], verts[0][1]);
-            for (let i = 1; i < sides; i++) ctx.lineTo(verts[i][0], verts[i][1]);
-            ctx.closePath();
-            ctx.fillStyle = '#868e96';
-            ctx.fill();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = '#495057';
-            ctx.stroke();
-
-            // Light facet (top-left)
-            ctx.beginPath();
-            ctx.moveTo(verts[4][0], verts[4][1]);
-            ctx.lineTo(verts[5][0], verts[5][1]);
-            ctx.lineTo(r.x, r.y);
-            ctx.closePath();
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
-            ctx.fill();
-
-            // Dark facet (bottom-right)
-            ctx.beginPath();
-            ctx.moveTo(verts[1][0], verts[1][1]);
-            ctx.lineTo(verts[2][0], verts[2][1]);
-            ctx.lineTo(r.x, r.y);
-            ctx.closePath();
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
-            ctx.fill();
-
-            if (r.hp < r.maxHp) {
-                ctx.fillStyle = '#000';
-                ctx.fillRect(r.x - 20, r.y - r.radius - 10, 40, 6);
-                ctx.fillStyle = '#51cf66';
-                ctx.fillRect(r.x - 20, r.y - r.radius - 10, (r.hp / r.maxHp) * 40, 6);
-            }
-        }
-
-        // 4. Draw Trees (brown trunk + layered green canopy)
-        for (let t of trees) {
-            // Ground shadow
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
-            ctx.beginPath();
-            ctx.ellipse(t.x + 5, t.y + t.radius * 0.6, t.radius, t.radius * 0.45, 0, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Brown trunk (tapered, shaded)
-            const trunkH = t.radius * 1.6;
-            const trunkW = t.radius * 0.42;
-            const trunkGrad = ctx.createLinearGradient(t.x - trunkW / 2, 0, t.x + trunkW / 2, 0);
-            trunkGrad.addColorStop(0, '#6f4420');
-            trunkGrad.addColorStop(0.5, '#8b5a2b');
-            trunkGrad.addColorStop(1, '#5d3a1a');
-            ctx.fillStyle = trunkGrad;
-            ctx.beginPath();
-            ctx.moveTo(t.x - trunkW / 2, t.y + trunkH * 0.55);
-            ctx.lineTo(t.x - trunkW * 0.3, t.y - trunkH * 0.6);
-            ctx.lineTo(t.x + trunkW * 0.3, t.y - trunkH * 0.6);
-            ctx.lineTo(t.x + trunkW / 2, t.y + trunkH * 0.55);
-            ctx.closePath();
-            ctx.fill();
-
-            // Layered canopy (dark base, mid layer, light top)
-            ctx.fillStyle = '#1b5e20';
-            ctx.beginPath();
-            ctx.arc(t.x, t.y - t.radius * 0.4, t.radius, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#2b8a3e';
-            ctx.beginPath();
-            ctx.arc(t.x - t.radius * 0.22, t.y - t.radius * 0.55, t.radius * 0.78, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#37a24a';
-            ctx.beginPath();
-            ctx.arc(t.x - t.radius * 0.3, t.y - t.radius * 0.7, t.radius * 0.5, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Leaf highlights
-            ctx.fillStyle = 'rgba(160, 230, 160, 0.5)';
-            ctx.beginPath();
-            ctx.arc(t.x - t.radius * 0.38, t.y - t.radius * 0.78, t.radius * 0.2, 0, Math.PI * 2);
-            ctx.arc(t.x + t.radius * 0.15, t.y - t.radius * 0.55, t.radius * 0.15, 0, Math.PI * 2);
-            ctx.fill();
-
-            if (t.hp < t.maxHp) {
-                ctx.fillStyle = '#000';
-                ctx.fillRect(t.x - 20, t.y - t.radius - 12, 40, 6);
-                ctx.fillStyle = '#51cf66';
-                ctx.fillRect(t.x - 20, t.y - t.radius - 12, (t.hp / t.maxHp) * 40, 6);
-            }
-        }
-
-        // 5. Draw Spikes
-        for (let s of spikes) {
-            ctx.fillStyle = '#adb5bd';
-            ctx.fillRect(s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
-            ctx.strokeStyle = '#343a40';
-            ctx.lineWidth = 2;
-            ctx.strokeRect(s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
-
-            ctx.fillStyle = '#495057';
-            ctx.beginPath();
-            ctx.moveTo(s.x - 10, s.y + 10);
-            ctx.lineTo(s.x, s.y - 12);
-            ctx.lineTo(s.x + 10, s.y + 10);
-            ctx.fill();
-        }
-
-        // 6. Draw Walls
-        for (let w of walls) {
-            ctx.fillStyle = w.type === 'stone' ? '#6c757d' : '#8b5a2b';
-            ctx.fillRect(w.x - w.size / 2, w.y - w.size / 2, w.size, w.size);
-            ctx.strokeStyle = w.type === 'stone' ? '#343a40' : '#4a3319';
-            ctx.lineWidth = 3;
-            ctx.strokeRect(w.x - w.size / 2, w.y - w.size / 2, w.size, w.size);
-
-            ctx.fillStyle = '#000';
-            ctx.fillRect(w.x - 20, w.y - w.size / 2 - 10, 40, 5);
-            ctx.fillStyle = '#51cf66';
-            ctx.fillRect(w.x - 20, w.y - w.size / 2 - 10, (w.hp / w.maxHp) * 40, 5);
-        }
-
-        // 7. Draw Campfires
-        for (let cf of campfires) {
-            ctx.fillStyle = 'rgba(255, 140, 0, 0.15)';
-            ctx.beginPath();
-            ctx.arc(cf.x, cf.y, cf.radius, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#495057';
-            ctx.beginPath();
-            ctx.arc(cf.x, cf.y, 16, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#5c4033';
-            ctx.fillRect(cf.x - 12, cf.y - 4, 24, 8);
-            ctx.fillRect(cf.x - 4, cf.y - 12, 8, 24);
-
-            ctx.fillStyle = Math.random() > 0.5 ? '#ff6b6b' : '#ff922b';
-            ctx.beginPath();
-            ctx.arc(cf.x + (Math.random() - 0.5) * 4, cf.y + (Math.random() - 0.5) * 4, 10, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // 8. Draw Enemies
-        for (let e of enemies) {
-            // Darker body (type color darkened by overlay)
-            ctx.fillStyle = e.color;
-            ctx.beginPath();
-            ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = 'rgba(70, 0, 10, 0.45)';
-            ctx.beginPath();
-            ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = '#1a1a1a';
-            ctx.stroke();
-
-            // Small horns (two tiny triangles on top)
-            ctx.fillStyle = '#3d0a0a';
-            ctx.beginPath();
-            ctx.moveTo(e.x - e.radius * 0.55, e.y - e.radius * 0.55);
-            ctx.lineTo(e.x - e.radius * 0.9, e.y - e.radius * 1.4);
-            ctx.lineTo(e.x - e.radius * 0.15, e.y - e.radius * 0.8);
-            ctx.closePath();
-            ctx.fill();
-            ctx.beginPath();
-            ctx.moveTo(e.x + e.radius * 0.55, e.y - e.radius * 0.55);
-            ctx.lineTo(e.x + e.radius * 0.9, e.y - e.radius * 1.4);
-            ctx.lineTo(e.x + e.radius * 0.15, e.y - e.radius * 0.8);
-            ctx.closePath();
-            ctx.fill();
-
-            // Glowing yellow eyes
-            ctx.save();
-            ctx.shadowColor = '#ffd43b';
-            ctx.shadowBlur = 7;
-            ctx.fillStyle = '#ffd43b';
-            ctx.beginPath();
-            ctx.arc(e.x - e.radius * 0.28, e.y - e.radius * 0.2, 2.6, 0, Math.PI * 2);
-            ctx.arc(e.x + e.radius * 0.28, e.y - e.radius * 0.2, 2.6, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-
-            ctx.fillStyle = '#000';
-            ctx.fillRect(e.x - 16, e.y - e.radius - 10, 32, 5);
-            ctx.fillStyle = '#e03131';
-            ctx.fillRect(e.x - 16, e.y - e.radius - 10, (e.hp / e.maxHp) * 32, 5);
-        }
-
-        // 9. Draw Enemy Projectiles
-        for (let p of enemyProjectiles) {
-            ctx.fillStyle = '#cc5de8';
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // 10. Draw Player
-        if (player.invincibleTimer % 4 < 2) {
-            const drawRadius = player.radius + 2;
-            ctx.fillStyle = '#228be6';
-            ctx.beginPath();
-            ctx.arc(player.x, player.y, drawRadius, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = '#1864ab';
-            ctx.stroke();
-
-            let aimAngle = Math.atan2(mouse.worldY - player.y, mouse.worldX - player.x);
-            ctx.fillStyle = '#fab005';
-            ctx.beginPath();
-            ctx.arc(player.x + Math.cos(aimAngle) * 8, player.y + Math.sin(aimAngle) * 8, 6, 0, Math.PI * 2);
-            ctx.fill();
-
-            // White directional indicator triangle toward mouse aim
-            const triDist = drawRadius + 7;
-            ctx.save();
-            ctx.translate(player.x + Math.cos(aimAngle) * triDist, player.y + Math.sin(aimAngle) * triDist);
-            ctx.rotate(aimAngle);
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-            ctx.beginPath();
-            ctx.moveTo(8, 0);
-            ctx.lineTo(-4, 5);
-            ctx.lineTo(-4, -5);
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-
-            if (player.isAttacking) {
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
-                ctx.lineWidth = 5;
-                ctx.beginPath();
-                ctx.arc(player.x, player.y, 35, player.attackAngle - 0.8, player.attackAngle + 0.8);
-                ctx.stroke();
-            }
-        }
-
-        // 11. Particles
-        for (let pt of particles) {
-            ctx.fillStyle = pt.color;
-            ctx.globalAlpha = pt.life / pt.maxLife;
-            ctx.fillRect(pt.x, pt.y, pt.size, pt.size);
-            ctx.globalAlpha = 1.0;
-        }
-
-        // 12. Floating Texts
-        for (let ft of floatingTexts) {
-            ctx.font = 'bold 14px sans-serif';
-            ctx.fillStyle = ft.color;
-            ctx.fillText(ft.text, ft.x, ft.y);
-        }
-
-        ctx.restore();
-
-        // 12b. Radial Sky Tint Overlay (shifts with dayTime)
-        let tintR = 0, tintG = 0, tintB = 0, tintA = 0;
-        if (dayTime < 0.2) {
-            // Morning: warm golden, strongest at dawn
-            const t = Math.max(0, 1 - Math.abs(dayTime - 0.1) / 0.1);
-            tintR = 255; tintG = 200; tintB = 110;
-            tintA = 0.18 * t;
-        } else if (dayTime >= 0.6 && dayTime < 0.75) {
-            // Dusk: orange, ramps in
-            const t = (dayTime - 0.6) / 0.15;
-            tintR = 255; tintG = 140; tintB = 60;
-            tintA = 0.16 * t;
-        } else if (dayTime >= 0.75) {
-            // Night: deep blue-black
-            const t = (dayTime - 0.75) / 0.25;
-            tintR = 20; tintG = 25; tintB = 55;
-            tintA = 0.14 * t;
-        }
-        // Midday (0.2-0.6): clear, no tint
-
-        if (tintA > 0.01) {
-            const screenCX = canvas.width / 2;
-            const screenCY = canvas.height / 2;
-            const outerR = Math.hypot(screenCX, screenCY);
-            const skyGrad = ctx.createRadialGradient(screenCX, screenCY, outerR * 0.35, screenCX, screenCY, outerR);
-            skyGrad.addColorStop(0, `rgba(${tintR}, ${tintG}, ${tintB}, 0)`);
-            skyGrad.addColorStop(1, `rgba(${tintR}, ${tintG}, ${tintB}, ${tintA})`);
-            ctx.fillStyle = skyGrad;
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }
-
-        // 13. Day / Night Lighting Overlay
-        let darkness = 0;
-        if (dayTime >= 0.75) {
-            darkness = (dayTime - 0.75) / 0.25 * 0.85;
-        } else if (dayTime < 0.15) {
-            darkness = (0.15 - dayTime) / 0.15 * 0.75;
-        } else {
-            darkness = 0;
-        }
-
-        if (darkness > 0.05) {
-            ctx.save();
-            ctx.fillStyle = `rgba(10, 15, 30, ${darkness})`;
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-            ctx.globalCompositeOperation = 'destination-out';
-
-            let playerScreenX = player.x - camera.x;
-            let playerScreenY = player.y - camera.y;
-            let grad = ctx.createRadialGradient(playerScreenX, playerScreenY, 20, playerScreenX, playerScreenY, 180);
-            grad.addColorStop(0, 'rgba(0,0,0,1)');
-            grad.addColorStop(1, 'rgba(0,0,0,0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(playerScreenX, playerScreenY, 180, 0, Math.PI * 2);
-            ctx.fill();
-
-            for (let cf of campfires) {
-                let cfScreenX = cf.x - camera.x;
-                let cfScreenY = cf.y - camera.y;
-                let cGrad = ctx.createRadialGradient(cfScreenX, cfScreenY, 10, cfScreenX, cfScreenY, cf.radius);
-                cGrad.addColorStop(0, 'rgba(0,0,0,1)');
-                cGrad.addColorStop(1, 'rgba(0,0,0,0)');
-                ctx.fillStyle = cGrad;
-                ctx.beginPath();
-                ctx.arc(cfScreenX, cfScreenY, cf.radius, 0, Math.PI * 2);
-                ctx.fill();
-            }
-
-            ctx.restore();
-        }
-
-        // 14. UI / HUD Rendering
-        renderHUD();
-    }
-
-    function renderHUD() {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.fillRect(20, 20, 260, 110);
-        ctx.strokeStyle = '#343a40';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(20, 20, 260, 110);
-
-        ctx.font = 'bold 13px sans-serif';
-        ctx.fillStyle = '#fff';
-        ctx.fillText('HP:', 35, 42);
-        ctx.fillStyle = '#495057';
-        ctx.fillRect(75, 30, 180, 14);
-        ctx.fillStyle = '#e03131';
-        ctx.fillRect(75, 30, Math.max(0, (player.hp / player.maxHp) * 180), 14);
-
-        ctx.fillStyle = '#fff';
-        ctx.fillText('Hunger:', 35, 72);
-        ctx.fillStyle = '#495057';
-        ctx.fillRect(95, 60, 160, 14);
-        ctx.fillStyle = '#f59f00';
-        ctx.fillRect(95, 60, Math.max(0, (player.hunger / player.maxHunger) * 160), 14);
-
-        ctx.fillStyle = '#fff';
-        ctx.fillText('Stamina:', 35, 102);
-        ctx.fillStyle = '#495057';
-        ctx.fillRect(95, 90, 160, 14);
-        ctx.fillStyle = '#3bc9db';
-        ctx.fillRect(95, 90, Math.max(0, (player.stamina / player.maxStamina) * 160), 14);
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.fillRect(canvas.width - 220, 20, 200, 100);
-        ctx.strokeStyle = '#343a40';
-        ctx.strokeRect(canvas.width - 220, 20, 200, 100);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.fillText('Inventory:', canvas.width - 200, 45);
-        ctx.font = '13px sans-serif';
-        ctx.fillText('Wood: ' + player.wood, canvas.width - 200, 70);
-        ctx.fillText('Stone: ' + player.stone, canvas.width - 200, 90);
-        ctx.fillText('Food (Berries): ' + player.food, canvas.width - 200, 110);
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-        ctx.fillRect(canvas.width / 2 - 160, canvas.height - 70, 320, 50);
-        ctx.strokeStyle = '#495057';
-        ctx.strokeRect(canvas.width / 2 - 160, canvas.height - 70, 320, 50);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 13px sans-serif';
-        let buildName = selectedBuild === 'wood_wall' ? 'Wood Wall [1] (10 Wood)' :
-                        selectedBuild === 'stone_wall' ? 'Stone Wall [2] (15 Stone)' : 'Spike Trap [3] (5W/5S)';
-        ctx.fillText('Selected: ' + buildName, canvas.width / 2 - 145, canvas.height - 40);
-        ctx.font = '11px sans-serif';
-        ctx.fillStyle = '#adb5bd';
-        ctx.fillText('Right-Click to Build | B for Campfire | F to Eat', canvas.width / 2 - 145, canvas.height - 22);
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.fillRect(canvas.width / 2 - 130, 20, 260, 50);
-        ctx.strokeStyle = '#343a40';
-        ctx.strokeRect(canvas.width / 2 - 130, 20, 260, 50);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 15px sans-serif';
-        let timeStr = isNight ? 'NIGHT ' + dayNumber : 'DAY ' + dayNumber;
-        ctx.fillText(timeStr, canvas.width / 2 - 40, 42);
-        ctx.font = '12px sans-serif';
-        ctx.fillStyle = '#fab005';
-        ctx.fillText('Score: ' + score, canvas.width / 2 - 30, 60);
-
-        if (waveAnnounceTimer > 0) {
-            ctx.fillStyle = 'rgba(224, 49, 49, 0.85)';
-            ctx.fillRect(canvas.width / 2 - 200, 100, 400, 45);
-            ctx.strokeStyle = '#fff';
-            ctx.strokeRect(canvas.width / 2 - 200, 100, 400, 45);
-
-            ctx.fillStyle = '#fff';
-            ctx.font = 'bold 16px sans-serif';
-            ctx.fillText(waveText, canvas.width / 2 - 130, 128);
-        }
-    }
-
-    function renderMenu() {
-        ctx.fillStyle = '#2b3a1a';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 48px sans-serif';
-        ctx.fillText('OUTLAST', canvas.width / 2 - 110, canvas.height / 2 - 80);
-
-        ctx.font = '18px sans-serif';
-        ctx.fillStyle = '#ced4da';
-        ctx.fillText('Survive the night waves, gather resources, and build your fortress.', canvas.width / 2 - 245, canvas.height / 2 - 30);
-
-        ctx.fillStyle = '#2b8a3e';
-        ctx.fillRect(canvas.width / 2 - 100, canvas.height / 2 + 20, 200, 50);
-        ctx.strokeStyle = '#51cf66';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(canvas.width / 2 - 100, canvas.height / 2 + 20, 200, 50);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 20px sans-serif';
-        ctx.fillText('START GAME', canvas.width / 2 - 68, canvas.height / 2 + 52);
-
-        ctx.font = '14px sans-serif';
-        ctx.fillStyle = '#adb5bd';
-        ctx.fillText('Controls: WASD to Move | Mouse to Aim & Attack | Right-Click to Build', canvas.width / 2 - 210, canvas.height / 2 + 110);
-    }
-
-    function renderGameOver() {
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        ctx.fillStyle = '#e03131';
-        ctx.font = 'bold 48px sans-serif';
-        ctx.fillText('YOU DIED', canvas.width / 2 - 100, canvas.height / 2 - 80);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = '20px sans-serif';
-        ctx.fillText('Final Score: ' + score, canvas.width / 2 - 65, canvas.height / 2 - 20);
-        ctx.fillText('Nights Survived: ' + (dayNumber - 1), canvas.width / 2 - 85, canvas.height / 2 + 15);
-
-        ctx.fillStyle = '#2b8a3e';
-        ctx.fillRect(canvas.width / 2 - 100, canvas.height / 2 + 60, 200, 50);
-        ctx.strokeStyle = '#51cf66';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(canvas.width / 2 - 100, canvas.height / 2 + 60, 200, 50);
-
-        ctx.fillStyle = '#fff';
-        ctx.font = 'bold 20px sans-serif';
-        ctx.fillText('PLAY AGAIN', canvas.width / 2 - 60, canvas.height / 2 + 92);
-    }
-
-    canvas.addEventListener('click', (e) => {
-        initAudio();
-        const rect = canvas.getBoundingClientRect();
-        const clickX = e.clientX - rect.left;
-        const clickY = e.clientY - rect.top;
-
-        if (gameState === 'MENU') {
-            if (clickX >= canvas.width / 2 - 100 && clickX <= canvas.width / 2 + 100 &&
-                clickY >= canvas.height / 2 + 20 && clickY <= canvas.height / 2 + 70) {
-                startGame();
-            }
-        } else if (gameState === 'GAMEOVER') {
-            if (clickX >= canvas.width / 2 - 100 && clickX <= canvas.width / 2 + 100 &&
-                clickY >= canvas.height / 2 + 60 && clickY <= canvas.height / 2 + 110) {
-                startGame();
-            }
-        }
-    });
-
-    function loop() {
-        update();
-        render();
-        if (gameState === 'GAMEOVER') {
-            renderGameOver();
-        }
-        requestAnimationFrame(loop);
-    }
-
-    requestAnimationFrame(loop);
+      },
+      buildBase() {
+        /* ring of wood walls radius 5 grid cells around player, 2 stone walls at north+south gate, 2 spikes east+west inside, 1 campfire center, 1 turret center */
+        const pgx = Math.floor(player.x / GRID), pgy = Math.floor(player.y / GRID), R = 5;
+        const clearCell = (gx, gy) => {
+          const k = gx + ',' + gy;
+          const b = occ.get(k);
+          if (b) { b.dead = true; occ.delete(k); }
+        };
+        for (let gx = pgx - R; gx <= pgx + R; gx++) { addBuilding(0, gx, pgy - R); addBuilding(0, gx, pgy + R); }
+        for (let gy = pgy - R + 1; gy <= pgy + R - 1; gy++) { addBuilding(0, pgx - R, gy); addBuilding(0, pgx + R, gy); }
+        clearCell(pgx, pgy - R); addBuilding(1, pgx, pgy - R);
+        clearCell(pgx, pgy + R); addBuilding(1, pgx, pgy + R);
+        addBuilding(2, pgx + 3, pgy);
+        addBuilding(2, pgx - 3, pgy);
+        addBuilding(3, pgx, pgy);
+        addBuilding(4, pgx + 1, pgy);
+        buildings = buildings.filter(b => !b.dead);
+      }
+    };
+  }
+  animT += dt;
+  if (gameState === 'playing') update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
 
 })();
