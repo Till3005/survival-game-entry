@@ -452,6 +452,16 @@
         player.attackAngle = Math.atan2(mouse.worldY - player.y, mouse.worldX - player.x);
         playSound('swing');
 
+        // Slash particles at aim position
+        const slashDist = player.radius + 25;
+        const slashX = player.x + Math.cos(player.attackAngle) * slashDist;
+        const slashY = player.y + Math.sin(player.attackAngle) * slashDist;
+        const slashColors = ['#ffffff', '#ffec99', '#ffd43b'];
+        const slashCount = 3 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < slashCount; i++) {
+            addParticle(slashX, slashY, slashColors[Math.floor(Math.random() * slashColors.length)], 2.5, 3, 30);
+        }
+
         // Check hits on trees
         for (let t of trees) {
             let dist = Math.hypot(t.x - player.x, t.y - player.y);
@@ -1093,7 +1103,12 @@
 
         // 8. Draw Enemies
         for (let e of enemies) {
+            // Darker body (type color darkened by overlay)
             ctx.fillStyle = e.color;
+            ctx.beginPath();
+            ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(70, 0, 10, 0.45)';
             ctx.beginPath();
             ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
             ctx.fill();
@@ -1101,11 +1116,31 @@
             ctx.strokeStyle = '#1a1a1a';
             ctx.stroke();
 
-            ctx.fillStyle = '#fff';
+            // Small horns (two tiny triangles on top)
+            ctx.fillStyle = '#3d0a0a';
             ctx.beginPath();
-            ctx.arc(e.x - 4, e.y - 3, 3, 0, Math.PI * 2);
-            ctx.arc(e.x + 4, e.y - 3, 3, 0, Math.PI * 2);
+            ctx.moveTo(e.x - e.radius * 0.55, e.y - e.radius * 0.55);
+            ctx.lineTo(e.x - e.radius * 0.9, e.y - e.radius * 1.4);
+            ctx.lineTo(e.x - e.radius * 0.15, e.y - e.radius * 0.8);
+            ctx.closePath();
             ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(e.x + e.radius * 0.55, e.y - e.radius * 0.55);
+            ctx.lineTo(e.x + e.radius * 0.9, e.y - e.radius * 1.4);
+            ctx.lineTo(e.x + e.radius * 0.15, e.y - e.radius * 0.8);
+            ctx.closePath();
+            ctx.fill();
+
+            // Glowing yellow eyes
+            ctx.save();
+            ctx.shadowColor = '#ffd43b';
+            ctx.shadowBlur = 7;
+            ctx.fillStyle = '#ffd43b';
+            ctx.beginPath();
+            ctx.arc(e.x - e.radius * 0.28, e.y - e.radius * 0.2, 2.6, 0, Math.PI * 2);
+            ctx.arc(e.x + e.radius * 0.28, e.y - e.radius * 0.2, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
 
             ctx.fillStyle = '#000';
             ctx.fillRect(e.x - 16, e.y - e.radius - 10, 32, 5);
@@ -1123,9 +1158,10 @@
 
         // 10. Draw Player
         if (player.invincibleTimer % 4 < 2) {
+            const drawRadius = player.radius + 2;
             ctx.fillStyle = '#228be6';
             ctx.beginPath();
-            ctx.arc(player.x, player.y, player.radius, 0, Math.PI * 2);
+            ctx.arc(player.x, player.y, drawRadius, 0, Math.PI * 2);
             ctx.fill();
             ctx.lineWidth = 3;
             ctx.strokeStyle = '#1864ab';
@@ -1136,6 +1172,20 @@
             ctx.beginPath();
             ctx.arc(player.x + Math.cos(aimAngle) * 8, player.y + Math.sin(aimAngle) * 8, 6, 0, Math.PI * 2);
             ctx.fill();
+
+            // White directional indicator triangle toward mouse aim
+            const triDist = drawRadius + 7;
+            ctx.save();
+            ctx.translate(player.x + Math.cos(aimAngle) * triDist, player.y + Math.sin(aimAngle) * triDist);
+            ctx.rotate(aimAngle);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+            ctx.beginPath();
+            ctx.moveTo(8, 0);
+            ctx.lineTo(-4, 5);
+            ctx.lineTo(-4, -5);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
 
             if (player.isAttacking) {
                 ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
@@ -1162,6 +1212,37 @@
         }
 
         ctx.restore();
+
+        // 12b. Radial Sky Tint Overlay (shifts with dayTime)
+        let tintR = 0, tintG = 0, tintB = 0, tintA = 0;
+        if (dayTime < 0.2) {
+            // Morning: warm golden, strongest at dawn
+            const t = Math.max(0, 1 - Math.abs(dayTime - 0.1) / 0.1);
+            tintR = 255; tintG = 200; tintB = 110;
+            tintA = 0.18 * t;
+        } else if (dayTime >= 0.6 && dayTime < 0.75) {
+            // Dusk: orange, ramps in
+            const t = (dayTime - 0.6) / 0.15;
+            tintR = 255; tintG = 140; tintB = 60;
+            tintA = 0.16 * t;
+        } else if (dayTime >= 0.75) {
+            // Night: deep blue-black
+            const t = (dayTime - 0.75) / 0.25;
+            tintR = 20; tintG = 25; tintB = 55;
+            tintA = 0.14 * t;
+        }
+        // Midday (0.2-0.6): clear, no tint
+
+        if (tintA > 0.01) {
+            const screenCX = canvas.width / 2;
+            const screenCY = canvas.height / 2;
+            const outerR = Math.hypot(screenCX, screenCY);
+            const skyGrad = ctx.createRadialGradient(screenCX, screenCY, outerR * 0.35, screenCX, screenCY, outerR);
+            skyGrad.addColorStop(0, `rgba(${tintR}, ${tintG}, ${tintB}, 0)`);
+            skyGrad.addColorStop(1, `rgba(${tintR}, ${tintG}, ${tintB}, ${tintA})`);
+            ctx.fillStyle = skyGrad;
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
 
         // 13. Day / Night Lighting Overlay
         let darkness = 0;
