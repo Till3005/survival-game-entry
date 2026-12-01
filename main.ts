@@ -1,5 +1,6 @@
-import { cpSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'fs';
-import { join, relative } from 'path';
+import { cpSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 
 function collectFiles(dir: string, baseDir: string = dir, fileList: Array<{ path: string; size: number }> = []): Array<{ path: string; size: number }> {
@@ -20,15 +21,19 @@ function collectFiles(dir: string, baseDir: string = dir, fileList: Array<{ path
     return fileList;
 }
 
+let dossierWritten = false;
+
 function main() {
-    const outDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() || './output';
-    mkdirSync(outDir, { recursive: true });
+    const here = dirname(fileURLToPath(import.meta.url));
+
+    const outDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() ?? '';
+    if (outDir === '') throw new Error('MAKEFUN_OUTPUT_DIR is not set');
 
     const gameDest = join(outDir, 'game');
     const screenshotsDest = join(outDir, 'screenshots');
 
-    cpSync('./game', gameDest, { recursive: true, force: true });
-    cpSync('./screenshots', screenshotsDest, { recursive: true, force: true });
+    cpSync(join(here, 'game'), gameDest, { recursive: true, force: true });
+    cpSync(join(here, 'screenshots'), screenshotsDest, { recursive: true, force: true });
 
     const allFiles: Array<{ path: string; size: number }> = [];
     try {
@@ -45,13 +50,26 @@ function main() {
     const dossierData = buildDossier(outDir, {
         text_max_bytes: 163840,
         screenshots: { max: 4, max_bytes: 262144 },
-        game_max_files: 64
+        game_max_files: 993,
+        game_max_bytes: 50331648
     });
 
-    writeFileSync(join(outDir, 'dossier.json'), JSON.stringify(dossierData, null, 2), 'utf-8');
+    const dossierPath = join(outDir, 'dossier.json');
+    try {
+        writeFileSync(dossierPath, dossierData);
+    } catch {
+        rmSync(dossierPath, { force: true });
+        writeFileSync(dossierPath, dossierData);
+    }
+    dossierWritten = true;
 
     const totalSize = allFiles.reduce((acc, f) => acc + f.size, 0);
     console.log(`Summary: Copied ${allFiles.length} files totaling ${totalSize} bytes to ${outDir}`);
 }
 
-main();
+try {
+    main();
+} catch (err) {
+    console.error('main failed:', err);
+    if (!dossierWritten) throw err;
+}
