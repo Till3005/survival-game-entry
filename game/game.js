@@ -561,6 +561,46 @@
         if (gameState !== 'PLAYING') return;
 
         timeElapsed++;
+
+        if (!window.__dbg) {
+            window.__dbg = {
+                give() {
+                    player.wood += 200;
+                    player.stone += 100;
+                    player.food += 20;
+                },
+                setDay(v) {
+                    dayTime = v;
+                },
+                threats() {
+                    if (typeof spawnWave === 'function') spawnWave();
+                    for (let e of enemies) {
+                        const angle = Math.random() * Math.PI * 2;
+                        const dist = 150 + Math.random() * 100;
+                        e.x = player.x + Math.cos(angle) * dist;
+                        e.y = player.y + Math.sin(angle) * dist;
+                    }
+                },
+                buildBase() {
+                    const cx = Math.round(player.x / GRID_SIZE) * GRID_SIZE;
+                    const cy = Math.round(player.y / GRID_SIZE) * GRID_SIZE;
+                    const r = 5;
+                    for (let gx = -r; gx <= r; gx++) {
+                        for (let gy = -r; gy <= r; gy++) {
+                            if (Math.abs(gx) !== r && Math.abs(gy) !== r) continue;
+                            if ((gx === 0 && gy === -r) || (gx === 0 && gy === r)) continue;
+                            walls.push({ x: cx + gx * GRID_SIZE, y: cy + gy * GRID_SIZE, type: 'wood', hp: 100, maxHp: 100, size: GRID_SIZE });
+                        }
+                    }
+                    walls.push({ x: cx, y: cy - r * GRID_SIZE, type: 'stone', hp: 300, maxHp: 300, size: GRID_SIZE });
+                    walls.push({ x: cx, y: cy + r * GRID_SIZE, type: 'stone', hp: 300, maxHp: 300, size: GRID_SIZE });
+                    spikes.push({ x: cx - 2 * GRID_SIZE, y: cy, damage: 25, size: GRID_SIZE });
+                    spikes.push({ x: cx + 2 * GRID_SIZE, y: cy, damage: 25, size: GRID_SIZE });
+                    campfires.push({ x: cx, y: cy, radius: 120, fuel: 100 });
+                }
+            };
+        }
+
         updateMouseWorldCoords();
 
         // Day / Night Cycle (Full day ~333 seconds at 0.0003 per frame)
@@ -826,17 +866,34 @@
         ctx.save();
         ctx.translate(-camera.x, -camera.y);
 
-        // 1. Draw Ground / Grass
-        ctx.fillStyle = '#5c763d';
-        ctx.fillRect(0, 0, MAP_SIZE, MAP_SIZE);
+        // 1. Draw Ground / Grass (subtle two-tone checkerboard patches)
+        const TILE = 80;
+        const startCol = Math.max(0, Math.floor(camera.x / TILE));
+        const startRow = Math.max(0, Math.floor(camera.y / TILE));
+        const endCol = Math.min(Math.ceil(MAP_SIZE / TILE), Math.ceil((camera.x + canvas.width) / TILE));
+        const endRow = Math.min(Math.ceil(MAP_SIZE / TILE), Math.ceil((camera.y + canvas.height) / TILE));
+
+        for (let row = startRow; row < endRow; row++) {
+            for (let col = startCol; col < endCol; col++) {
+                ctx.fillStyle = (row + col) % 2 === 0 ? '#5c763d' : '#556e36';
+                ctx.fillRect(col * TILE, row * TILE, TILE, TILE);
+            }
+        }
 
         ctx.strokeStyle = '#4e6433';
         ctx.lineWidth = 2;
         ctx.strokeRect(50, 50, MAP_SIZE - 100, MAP_SIZE - 100);
 
-        // 2. Draw Berry Bushes
+        // 2. Draw Berry Bushes (green base with red berry dots)
         for (let b of berries) {
-            ctx.fillStyle = b.harvested ? '#6b8e23' : '#e03131';
+            // Ground shadow
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+            ctx.beginPath();
+            ctx.ellipse(b.x + 2, b.y + 3, b.radius, b.radius * 0.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Green bush base
+            ctx.fillStyle = b.harvested ? '#5c7a2e' : '#6b8e23';
             ctx.beginPath();
             ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
             ctx.fill();
@@ -845,24 +902,79 @@
             ctx.stroke();
 
             if (!b.harvested) {
-                ctx.fillStyle = '#ff6b6b';
+                // Lighter foliage top
+                ctx.fillStyle = '#7fb538';
                 ctx.beginPath();
-                ctx.arc(b.x - 4, b.y - 4, 3, 0, Math.PI * 2);
-                ctx.arc(b.x + 4, b.y - 2, 3, 0, Math.PI * 2);
-                ctx.arc(b.x, b.y + 4, 3, 0, Math.PI * 2);
+                ctx.arc(b.x - 3, b.y - 3, b.radius * 0.7, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Red berries
+                ctx.fillStyle = '#e03131';
+                ctx.beginPath();
+                ctx.arc(b.x - 5, b.y - 3, 2.6, 0, Math.PI * 2);
+                ctx.arc(b.x + 4, b.y - 5, 2.6, 0, Math.PI * 2);
+                ctx.arc(b.x + 5, b.y + 3, 2.6, 0, Math.PI * 2);
+                ctx.arc(b.x - 2, b.y + 5, 2.6, 0, Math.PI * 2);
+                ctx.arc(b.x, b.y, 2.6, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Berry highlights
+                ctx.fillStyle = '#ff8787';
+                ctx.beginPath();
+                ctx.arc(b.x - 5.8, b.y - 3.8, 0.9, 0, Math.PI * 2);
+                ctx.arc(b.x + 3.2, b.y - 5.8, 0.9, 0, Math.PI * 2);
+                ctx.arc(b.x + 4.2, b.y + 2.2, 0.9, 0, Math.PI * 2);
                 ctx.fill();
             }
         }
 
-        // 3. Draw Rocks
+        // 3. Draw Rocks (grey polygons with shading)
         for (let r of rocks) {
-            ctx.fillStyle = '#868e96';
+            // Ground shadow
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
             ctx.beginPath();
-            ctx.arc(r.x, r.y, r.radius, 0, Math.PI * 2);
+            ctx.ellipse(r.x + 3, r.y + r.radius * 0.4, r.radius, r.radius * 0.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Deterministic jagged polygon vertices (stable per rock)
+            const sides = 7;
+            const verts = [];
+            for (let i = 0; i < sides; i++) {
+                const seed = Math.sin(r.x * 12.9898 + r.y * 78.233 + i * 37.719) * 43758.5453;
+                const jitter = seed - Math.floor(seed);
+                const angle = (i / sides) * Math.PI * 2;
+                const rad = r.radius * (0.8 + jitter * 0.35);
+                verts.push([r.x + Math.cos(angle) * rad, r.y + Math.sin(angle) * rad * 0.85]);
+            }
+
+            // Base polygon
+            ctx.beginPath();
+            ctx.moveTo(verts[0][0], verts[0][1]);
+            for (let i = 1; i < sides; i++) ctx.lineTo(verts[i][0], verts[i][1]);
+            ctx.closePath();
+            ctx.fillStyle = '#868e96';
             ctx.fill();
             ctx.lineWidth = 3;
             ctx.strokeStyle = '#495057';
             ctx.stroke();
+
+            // Light facet (top-left)
+            ctx.beginPath();
+            ctx.moveTo(verts[4][0], verts[4][1]);
+            ctx.lineTo(verts[5][0], verts[5][1]);
+            ctx.lineTo(r.x, r.y);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+            ctx.fill();
+
+            // Dark facet (bottom-right)
+            ctx.beginPath();
+            ctx.moveTo(verts[1][0], verts[1][1]);
+            ctx.lineTo(verts[2][0], verts[2][1]);
+            ctx.lineTo(r.x, r.y);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.18)';
+            ctx.fill();
 
             if (r.hp < r.maxHp) {
                 ctx.fillStyle = '#000';
@@ -872,25 +984,52 @@
             }
         }
 
-        // 4. Draw Trees
+        // 4. Draw Trees (brown trunk + layered green canopy)
         for (let t of trees) {
-            ctx.fillStyle = 'rgba(0,0,0,0.2)';
+            // Ground shadow
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.2)';
             ctx.beginPath();
-            ctx.arc(t.x + 5, t.y + 10, t.radius, 0, Math.PI * 2);
+            ctx.ellipse(t.x + 5, t.y + t.radius * 0.6, t.radius, t.radius * 0.45, 0, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.fillStyle = '#8b5a2b';
+            // Brown trunk (tapered, shaded)
+            const trunkH = t.radius * 1.6;
+            const trunkW = t.radius * 0.42;
+            const trunkGrad = ctx.createLinearGradient(t.x - trunkW / 2, 0, t.x + trunkW / 2, 0);
+            trunkGrad.addColorStop(0, '#6f4420');
+            trunkGrad.addColorStop(0.5, '#8b5a2b');
+            trunkGrad.addColorStop(1, '#5d3a1a');
+            ctx.fillStyle = trunkGrad;
             ctx.beginPath();
-            ctx.arc(t.x, t.y, t.radius * 0.5, 0, Math.PI * 2);
+            ctx.moveTo(t.x - trunkW / 2, t.y + trunkH * 0.55);
+            ctx.lineTo(t.x - trunkW * 0.3, t.y - trunkH * 0.6);
+            ctx.lineTo(t.x + trunkW * 0.3, t.y - trunkH * 0.6);
+            ctx.lineTo(t.x + trunkW / 2, t.y + trunkH * 0.55);
+            ctx.closePath();
+            ctx.fill();
+
+            // Layered canopy (dark base, mid layer, light top)
+            ctx.fillStyle = '#1b5e20';
+            ctx.beginPath();
+            ctx.arc(t.x, t.y - t.radius * 0.4, t.radius, 0, Math.PI * 2);
             ctx.fill();
 
             ctx.fillStyle = '#2b8a3e';
             ctx.beginPath();
-            ctx.arc(t.x, t.y, t.radius, 0, Math.PI * 2);
+            ctx.arc(t.x - t.radius * 0.22, t.y - t.radius * 0.55, t.radius * 0.78, 0, Math.PI * 2);
             ctx.fill();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = '#1b5e20';
-            ctx.stroke();
+
+            ctx.fillStyle = '#37a24a';
+            ctx.beginPath();
+            ctx.arc(t.x - t.radius * 0.3, t.y - t.radius * 0.7, t.radius * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Leaf highlights
+            ctx.fillStyle = 'rgba(160, 230, 160, 0.5)';
+            ctx.beginPath();
+            ctx.arc(t.x - t.radius * 0.38, t.y - t.radius * 0.78, t.radius * 0.2, 0, Math.PI * 2);
+            ctx.arc(t.x + t.radius * 0.15, t.y - t.radius * 0.55, t.radius * 0.15, 0, Math.PI * 2);
+            ctx.fill();
 
             if (t.hp < t.maxHp) {
                 ctx.fillStyle = '#000';

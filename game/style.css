@@ -63,6 +63,7 @@ canvas {
 
 /* Stats Panel (Top-Left) */
 #stats-panel {
+  display: none;
   position: absolute;
   top: 20px;
   left: 20px;
@@ -78,6 +79,7 @@ canvas {
   display: flex;
   gap: 20px;
   align-items: center;
+  display: none;
 }
 
 /* Build Panel (Bottom-Center Horizontal Slots) */
@@ -88,6 +90,11 @@ canvas {
   transform: translateX(-50%);
   display: flex;
   gap: 10px;
+  display: none;
+}
+
+#controls-hint {
+  display: none;
 }
 
 /* Build Slot */
